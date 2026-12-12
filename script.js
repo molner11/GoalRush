@@ -1108,3 +1108,166 @@ function playBeep(freq, dur) {
 checkInitialNick();
 updateTournamentsSchedule();
 initNetwork();
+// Открытие списка всех реальных игроков онлайн по клику на верхнюю плашку
+document.querySelector('.online-pill').onclick = function() {
+  const now = Date.now();
+  let listHTML = `
+    <div class="trophy-card" style="display:flex; justify-content:space-between; align-items:center; cursor:pointer;" onclick="openProfileModal()">
+      <span><b>👤 ${playerData.nick} ${playerData.activeSticker}</b> (Ты)</span>
+      <span class="rank-badge">${getRankTitle(playerData.mmr)}</span>
+    </div>`;
+
+  for (let uid in onlineUsers) {
+    if (uid === MY_ID) continue;
+    const u = onlineUsers[uid];
+    if (now - u.lastSeen < 12000) {
+      listHTML += `
+        <div class="trophy-card" style="display:flex; justify-content:space-between; align-items:center; cursor:pointer;" onclick="openOtherPlayerProfile('${uid}', '${u.nick}', '${u.sticker || ''}')">
+          <span><b>👤 ${u.nick} ${u.sticker || ''}</b></span>
+          <span class="rank-badge">${getRankTitle(u.mmr || 1000)}</span>
+        </div>`;
+    }
+  }
+
+  showModal(`
+    <h2 style="margin:0 0 6px;">🟢 Игроки онлайн</h2>
+    <p style="font-size:12px; color:#64748b; margin:0 0 10px;">Нажми на игрока, чтобы посмотреть его профиль и трофеи</p>
+    <div style="max-height:260px; overflow-y:auto;">${listHTML}</div>
+    <button class="btn btn-yellow" style="margin-top:10px;" onclick="closeModal()">Закрыть</button>
+  `);
+};
+
+// Добавляем полоску заполнения КД внутрь кнопки РЫВОК и баннер ГОЛ!
+window.addEventListener('DOMContentLoaded', () => {
+  const dashBtn = document.getElementById('btn-dash');
+  if (dashBtn && !document.getElementById('dash-cd-fill')) {
+    dashBtn.innerHTML = `<div id="dash-cd-fill"></div><span style="font-size:16px;">&#8614;</span><span id="dash-label">РЫВОК</span>`;
+  }
+  const gameScreen = document.getElementById('game-screen');
+  if (gameScreen && !document.getElementById('goal-banner')) {
+    const banner = document.createElement('div');
+    banner.id = 'goal-banner';
+    banner.innerHTML = `<div class="goal-text">⚽ ГОЛ!</div><div id="goal-scorer" style="color:#fff; font-weight:800; font-size:18px; text-shadow:0 2px 4px #000;"></div>`;
+    gameScreen.appendChild(banner);
+  }
+});
+
+// Красивый баннер ГОЛ! + Овертайм (Золотой гол при ничьей)
+let isOvertime = false;
+
+onGoal = function() {
+  updateScoreHUD();
+  playBeep(600, 0.25);
+
+  const banner = document.getElementById('goal-banner');
+  if (banner) {
+    banner.style.display = 'flex';
+    gamePaused = true;
+    setTimeout(() => {
+      banner.style.display = 'none';
+      if (scoreBlue >= 3 || scoreOrange >= 3 || isOvertime) {
+        isOvertime = false;
+        finishMatch();
+      } else {
+        setupPositions();
+        startCountdown();
+      }
+    }, 1400);
+  } else {
+    if (scoreBlue >= 3 || scoreOrange >= 3 || isOvertime) {
+      isOvertime = false;
+      finishMatch();
+    } else {
+      setupPositions();
+      startCountdown();
+    }
+  }
+};
+
+// Проверка ничьей по истечении 3 минут -> запуск Золотого гола
+const prevStartCountdown = startCountdown;
+startCountdown = function() {
+  prevStartCountdown();
+  clearInterval(timerInterval);
+  timerInterval = setInterval(() => {
+    if (!gamePaused && gameActive) {
+      if (!isOvertime) {
+        matchSeconds--;
+        updateScoreHUD();
+        if (matchSeconds <= 0) {
+          if (scoreBlue === scoreOrange) {
+            isOvertime = true;
+            document.getElementById('hud-timer').textContent = "ЗОЛОТОЙ";
+            document.getElementById('hud-stage').textContent = "До 1 гола!";
+          } else {
+            finishMatch();
+          }
+        }
+      }
+    }
+  }, 1000);
+};
+// Обновляем логику вратарей (45% сейв / 55% пропущенный мяч) и визуальный КД рывка
+const baseUpdatePhysics = updatePhysics;
+updatePhysics = function() {
+  baseUpdatePhysics();
+
+  // Визуальное отображение перезарядки (КД) на кнопке РЫВОК
+  const me = players[0];
+  const dashBtn = document.getElementById('btn-dash');
+  const dashFill = document.getElementById('dash-cd-fill');
+  const dashLabel = document.getElementById('dash-label');
+
+  if (me && dashBtn && dashFill && dashLabel) {
+    if (me.dashCd > 0) {
+      dashBtn.classList.add('on-cooldown');
+      const readyPct = Math.round(((90 - me.dashCd) / 90) * 100);
+      dashFill.style.height = readyPct + '%';
+      dashLabel.textContent = (me.dashCd / 60).toFixed(1) + 'с';
+    } else {
+      dashBtn.classList.remove('on-cooldown');
+      dashFill.style.height = '100%';
+      dashLabel.textContent = 'РЫВОК';
+    }
+  }
+};
+
+// Переопределяем проверку столкновения мяча с вратарём (45% сейв, 55% пропускает)
+for (let i = 0; i < 1; i++) {
+  const originalSetup = setupPositions;
+  setupPositions = function() {
+    originalSetup();
+    for (let gk of goalkeepers) {
+      gk.saveIgnoreTimer = 0; // Таймер, чтобы после неудачного сейва мяч свободно влетел в ворота
+    }
+  };
+}
+
+// Патчим физику вратарей внутри цикла через перехват drawField
+const originalDrawField = drawField;
+drawField = function() {
+  // Проверяем шанс сейва 45% / 55% перед отрисовкой кадра
+  for (let gk of goalkeepers) {
+    if (gk.saveIgnoreTimer > 0) {
+      gk.saveIgnoreTimer--;
+      continue;
+    }
+    const dist = Math.hypot(ball.x - gk.x, ball.y - gk.y);
+    if (dist < gk.r + ball.r + 2) {
+      const isSave = Math.random() < 0.45; // 45% шанс спасти ворота, 55% — пропустить
+      if (isSave) {
+        const outDir = gk.team === 'blue' ? -1 : 1;
+        const spread = (ball.x - gk.x) * 0.2;
+        ball.vx = spread;
+        ball.vy = outDir * 10.5;
+        ballOwner = null;
+        tackleCooldown = 15;
+        playBeep(340, 0.08);
+      } else {
+        // 55% — вратарь не дотянулся, отключаем его коллизию на 25 кадров, чтобы мяч залетел в сетку
+        gk.saveIgnoreTimer = 25;
+      }
+    }
+  }
+  originalDrawField();
+};
