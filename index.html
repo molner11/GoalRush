@@ -1,603 +1,127 @@
-{
-  "name": "goalrush-tg",
-  "version": "1.0.0",
-  "description": "GoalRush — сетевая футбольная игра для Telegram Mini Apps",
-  "main": "server.js",
-  "scripts": {
-    "start": "node server.js"
-  },
-  "dependencies": {
-    "express": "^4.19.2",
-    "socket.io": "^4.7.5"
-  }
-}
-const BLITZ_EPOCH = Date.UTC(2026, 0, 1, 9, 0, 0);
-const BLITZ_PERIOD_MS = 25 * 60 * 60 * 1000;
-const WINDOW_MS = 60 * 60 * 1000;
-
-function getSchedules(now = Date.now()) {
-  // 1. Блиц-турнир
-  const cycle = Math.floor((now - BLITZ_EPOCH) / BLITZ_PERIOD_MS);
-  const blitzStart = BLITZ_EPOCH + cycle * BLITZ_PERIOD_MS;
-  const blitzNext = blitzStart + BLITZ_PERIOD_MS;
-  const blitzOpen = (now - blitzStart) <= WINDOW_MS;
-
-  // 2. Лига чемпионов (раз в неделю: среда 20:00 МСК / 17:00 UTC)
-  const d = new Date(now);
-  const ucl = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 17, 0, 0));
-  const diffDays = (3 - ucl.getUTCDay() + 7) % 7;
-  ucl.setUTCDate(ucl.getUTCDate() + diffDays);
-  if (ucl.getTime() + WINDOW_MS < now) {
-    ucl.setUTCDate(ucl.getUTCDate() + 7);
-  }
-  const uclStart = ucl.getTime();
-  const uclOpen = now >= uclStart && now <= uclStart + WINDOW_MS;
-
-  // 3. Чемпионат мира (раз в месяц: 15-е число в 19:00 МСК / 16:00 UTC)
-  const wc = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 15, 16, 0, 0));
-  if (wc.getTime() + WINDOW_MS < now) {
-    wc.setUTCMonth(wc.getUTCMonth() + 1);
-  }
-  const wcStart = wc.getTime();
-  const wcOpen = now >= wcStart && now <= wcStart + WINDOW_MS;
-
-  return {
-    blitz: { open: blitzOpen, nextTime: blitzOpen ? blitzStart + WINDOW_MS : blitzNext },
-    ucl: { open: uclOpen, nextTime: uclStart },
-    wc: { open: wcOpen, nextTime: wcStart }
-  };
-}
-
-module.exports = { getSchedules };
-const express = require("express");
-const http = require("http");
-const path = require("path");
-const { Server } = require("socket.io");
-const { getSchedules } = require("./schedule");
-
-const app = express();
-const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: "*" } });
-
-app.use(express.static(path.join(__dirname, "public")));
-
-const queues = { quick: [], blitz: [], ucl: [], wc: [] };
-const leaderboard = new Map();
-const matches = new Map();
-
-function getTopPlayers() {
-  return Array.from(leaderboard.entries())
-    .map(([id, data]) => ({ id, ...data }))
-    .sort((a, b) => b.rating - a.rating)
-    .slice(0, 50);
-}
-
-io.on("connection", (socket) => {
-  socket.emit("schedule_update", getSchedules());
-
-  socket.on("auth", ({ userId, name }) => {
-    socket.userId = String(userId || socket.id);
-    socket.playerName = name || "Игрок GoalRush";
-
-    if (!leaderboard.has(socket.userId)) {
-      leaderboard.set(socket.userId, {
-        name: socket.playerName,
-        rating: 1000,
-        cups: 0,
-        wins: 0
-      });
-    }
-    socket.emit("leaderboard_update", getTopPlayers());
-  });
-
-  socket.on("find_match", ({ mode }) => {
-    const schedules = getSchedules();
-    if (mode !== "quick" && (!schedules[mode] || !schedules[mode].open)) {
-      socket.emit("error_msg", "Турнир ещё не открылся! Дождись времени старта.");
-      return;
-    }
-
-    const queue = queues[mode];
-    if (!queue) return;
-
-    Object.values(queues).forEach(q => {
-      const idx = q.indexOf(socket);
-      if (idx !== -1) q.splice(idx, 1);
-    });
-
-    if (queue.length > 0) {
-      const opponent = queue.shift();
-      if (opponent.userId === socket.userId) {
-        queue.push(socket);
-        return;
-      }
-
-      const matchId = `gr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const match = {
-        id: matchId,
-        mode,
-        round: 1,
-        p1: { socket: opponent, id: opponent.userId, name: opponent.playerName, score: 0, choice: null },
-        p2: { socket: socket, id: socket.userId, name: socket.playerName, score: 0, choice: null }
-      };
-
-      matches.set(matchId, match);
-      opponent.join(matchId);
-      socket.join(matchId);
-
-      io.to(matchId).emit("match_start", {
-        matchId,
-        mode,
-        p1: { id: match.p1.id, name: match.p1.name },
-        p2: { id: match.p2.id, name: match.p2.name }
-      });
-    } else {
-      queue.push(socket);
-      socket.emit("searching", { mode });
-    }
-  });
-
-  socket.on("cancel_search", () => {
-    Object.values(queues).forEach(q => {
-      const idx = q.indexOf(socket);
-      if (idx !== -1) q.splice(idx, 1);
-    });
-  });
-
-  socket.on("player_move", ({ matchId, dir }) => {
-    const match = matches.get(matchId);
-    if (!match) return;
-
-    const player = match.p1.id === socket.userId ? match.p1 : match.p2;
-    if (player.choice !== null) return;
-    player.choice = dir;
-
-    if (match.p1.choice !== null && match.p2.choice !== null) {
-      const p1Goal = match.p1.choice !== match.p2.choice;
-      const p2Goal = match.p2.choice !== match.p1.choice;
-
-      if (p1Goal) match.p1.score++;
-      if (p2Goal) match.p2.score++;
-
-      io.to(matchId).emit("round_result", {
-        round: match.round,
-        p1Score: match.p1.score,
-        p2Score: match.p2.score
-      });
-
-      match.p1.choice = null;
-      match.p2.choice = null;
-
-      if (match.round >= 5) {
-        finishMatch(match);
-      } else {
-        match.round++;
-      }
-    }
-  });
-
-  socket.on("disconnect", () => {
-    Object.values(queues).forEach(q => {
-      const idx = q.indexOf(socket);
-      if (idx !== -1) q.splice(idx, 1);
-    });
-  });
-});
-
-function finishMatch(match) {
-  const rewards = { quick: 25, blitz: 60, ucl: 150, wc: 400 };
-  const pts = rewards[match.mode] || 25;
-
-  let winnerId = null;
-  if (match.p1.score > match.p2.score) winnerId = match.p1.id;
-  if (match.p2.score > match.p1.score) winnerId = match.p2.id;
-
-  if (winnerId) {
-    const loserId = winnerId === match.p1.id ? match.p2.id : match.p1.id;
-    const w = leaderboard.get(winnerId);
-    const l = leaderboard.get(loserId);
-    if (w) {
-      w.rating += pts;
-      w.wins += 1;
-      if (match.mode !== "quick") w.cups += 1;
-    }
-    if (l) {
-      l.rating = Math.max(100, l.rating - Math.floor(pts / 2));
-    }
-  }
-
-  io.to(match.id).emit("match_end", {
-    winnerId,
-    p1Score: match.p1.score,
-    p2Score: match.p2.score,
-    ratingDelta: pts
-  });
-
-  io.emit("leaderboard_update", getTopPlayers());
-  matches.delete(match.id);
-}
-
-setInterval(() => {
-  io.emit("schedule_update", getSchedules());
-}, 15000);
-
-const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`GoalRush сервер запущен на порту ${PORT}`));
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>GoalRush — Футбол в Telegram</title>
-  <script src="https://telegram.org"></script>
-  <script src="/socket.io/socket.io.js"></script>
-  <link rel="stylesheet" href="style.css" />
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>GoalRush — Футбол Онлайн</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://unpkg.com"></script>
 </head>
 <body>
-
-<header>
-  <div>
-    <div class="brand">⚡ GOALRUSH</div>
-    <div class="player-sub"><span id="playerName">Игрок</span> • <span id="leagueRank">Новичок</span></div>
+<div id="app">
+  <div class="top-bar">
+    <button class="top-bar-btn" onclick="goHome()">&#10094;</button>
+    <div class="online-pill">
+      <span class="online-dot" id="net-status-dot"></span>
+      <span>Онлайн: <b id="ui-total-online">1</b></span>
+    </div>
+    <button class="top-bar-btn" onclick="openProfileModal()">🏆</button>
   </div>
-  <div class="stats">
-    <span class="pill">🏆 <b id="myRating">1000</b></span>
-    <span class="pill">🥇 <b id="myCups">0</b></span>
+
+  <!-- ГЛАВНОЕ МЕНЮ -->
+  <div id="home-screen" class="screen active">
+    <div class="profile-bar" onclick="openProfileModal()">
+      <div class="player-info">
+        <span>👤</span>
+        <span id="ui-nick">Игрок</span>
+        <span id="ui-sticker"></span>
+      </div>
+      <div class="rank-badge" id="ui-rank">Бронза (1000)</div>
+    </div>
+
+    <div class="game-logo">
+      <div class="logo-goal"></div>
+      <div class="logo-ball">⚽</div>
+    </div>
+
+    <h1 class="title">GoalRush</h1>
+    <p class="subtitle">
+      Стик — бег. «Удар»: тап — пас, держи — сильный удар. «Рывок» — отбор.<br>
+      Кто первым забьёт 3 — победил!
+    </p>
+
+    <div class="mode-selector">
+      <div class="mode-card active" id="mode-1v1" onclick="selectMode(1)">
+        <div class="dots"><span class="dot blue"></span><span class="dot orange"></span></div>
+        <div class="mode-label">1 на 1</div>
+      </div>
+      <div class="mode-card" id="mode-2v2" onclick="selectMode(2)">
+        <div class="dots"><span class="dot blue"></span><span class="dot blue"></span><span class="dot orange"></span><span class="dot orange"></span></div>
+        <div class="mode-label">2 на 2</div>
+      </div>
+    </div>
+
+    <button class="btn btn-yellow" onclick="startMatchmaking('ranked')">Играть</button>
+    <button class="btn btn-white" onclick="openFriendsRoom()">Позвать друга</button>
+
+    <div class="tournaments-box">
+      <div class="tournaments-header">
+        <span>🏆 ТУРНИРЫ (🌍 &gt; 👑 &gt; 🏆)</span>
+        <span style="color:#2563eb; cursor:pointer;" onclick="openProfileModal()">Награды &#10095;</span>
+      </div>
+      <div id="tournaments-list"></div>
+    </div>
   </div>
-</header>
-
-<main>
-  <!-- Вкладка 1: Матчи и турниры -->
-  <section id="tab-play" class="tab active">
-    <div id="arenaCard" class="card arena-card" style="display:none;">
-      <div class="row">
-        <b id="matchTitle">Матч GoalRush</b>
-        <span id="roundLabel">Раунд 1/5</span>
+  <!-- ЭКРАН ЛОББИ -->
+  <div id="lobby-screen" class="screen">
+    <div style="display:flex; align-items:center; gap:12px; margin-bottom:10px;">
+      <div class="game-logo" style="width:52px; height:52px; margin:0; border-radius:14px;">
+        <div class="logo-goal" style="width:32px; height:22px;"></div>
+        <div class="logo-ball" style="font-size:18px;">⚽</div>
       </div>
-      <div class="scoreboard" id="scoreBoard">0 : 0</div>
-      <div class="arena-msg" id="arenaMsg">Поиск соперника по сети...</div>
-      <div class="zones" id="zoneButtons">
-        <button class="zone-btn" onclick="makeMove(0)">↖ Влево</button>
-        <button class="zone-btn" onclick="makeMove(1)">⬆ Центр</button>
-        <button class="zone-btn" onclick="makeMove(2)">↗ Вправо</button>
+      <div>
+        <div style="font-weight:900; font-size:19px; color:var(--text-main);" id="lobby-title">GoalRush</div>
+        <div style="font-size:12.5px; color:var(--text-muted);" id="lobby-subtitle">Ищем игроков онлайн</div>
       </div>
-      <button class="btn-cancel" id="cancelBtn" onclick="cancelSearch()">Отменить поиск</button>
     </div>
 
-    <div class="card">
-      <div class="row"><h3>⚔️ Быстрый матч 1 на 1</h3><span class="badge live">Онлайн</span></div>
-      <p>Сетевой поединок против реального игрока из Telegram. Победа: +25 рейтинга.</p>
-      <button class="btn-blue" onclick="startOnline('quick', 'Быстрый матч 1 на 1')">Найти соперника</button>
+    <div id="tournament-bracket-bar" class="bracket-pill-bar" style="display:none;">
+      <span id="bracket-players-info">Участников: 1</span>
+      <button onclick="openBracketModal()" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; border-radius:8px; padding:4px 8px; font-weight:800; cursor:pointer;">Сетка 📊</button>
     </div>
 
-    <div class="card">
-      <div class="row"><h3>⚡ Блиц-турнир</h3><span class="badge wait" id="blitzTime">--:--</span></div>
-      <p>Сетевой кубок по расписанию. Победа даёт +60 рейтинга и трофей.</p>
-      <button class="btn-green" id="blitzBtn" onclick="startOnline('blitz', 'Блиц-турнир GoalRush')">Участвовать</button>
+    <div class="teams-grid" id="lobby-teams"></div>
+
+    <p style="text-align:center; font-size:13px; font-weight:700; color:var(--text-main); margin-bottom:14px;" id="lobby-timer-text">
+      Старт через 6 с • кого не найдём — сыграют боты
+    </p>
+
+    <div id="friends-actions" style="display:none;">
+      <button class="btn btn-yellow" onclick="copyInviteLink()">Скопировать код комнаты</button>
+      <button class="btn btn-blue" onclick="launchGame()">Начать игру</button>
     </div>
 
-    <div class="card">
-      <div class="row"><h3>🌟 Лига чемпионов</h3><span class="badge wait" id="uclTime">--</span></div>
-      <p>Главный еженедельный сетевой турнир. Награда: +150 рейтинга и кубок.</p>
-      <button class="btn-blue" id="uclBtn" onclick="startOnline('ucl', 'Лига чемпионов')">Играть в ЛЧ</button>
-    </div>
+    <button class="btn btn-white" onclick="cancelMatchmaking()">Отмена</button>
+  </div>
 
-    <div class="card">
-      <div class="row"><h3>🌍 Чемпионат мира</h3><span class="badge wait" id="wcTime">--</span></div>
-      <p>Главный сетевой турнир месяца! Победитель получает +400 рейтинга и кубок мира.</p>
-      <button class="btn-gold" id="wcBtn" onclick="startOnline('wc', 'Чемпионат мира')">Играть на ЧМ</button>
-    </div>
-
-    <div class="card">
-      <div class="row"><h3>🤝 Товарищеский матч</h3><span class="badge offline">Офлайн 24/7</span></div>
-      <p>Тренировка серии пенальти против бота, работает даже без интернета.</p>
-      <button class="btn-secondary" onclick="startOffline()">Тренироваться офлайн</button>
-
-      <div id="offlineBox" class="offline-box" style="display:none;">
-        <div class="scoreboard" id="offScore">0 : 0</div>
-        <div class="arena-msg" id="offMsg">Удар 1/5: выбери угол!</div>
-        <div class="zones">
-          <button class="zone-btn" onclick="shootOffline(0)">↖ Влево</button>
-          <button class="zone-btn" onclick="shootOffline(1)">⬆ Центр</button>
-          <button class="zone-btn" onclick="shootOffline(2)">↗ Вправо</button>
+  <!-- ИГРОВОЕ ПОЛЕ -->
+  <div id="game-screen" class="screen">
+    <canvas id="gameCanvas"></canvas>
+    <div class="hud-top">
+      <button class="hud-btn" onclick="quitMatch()">✕</button>
+      <div class="scoreboard">
+        <span class="score-blue" id="hud-score-blue">0</span>
+        <div class="timer-box">
+          <div class="timer-val" id="hud-timer">3:00</div>
+          <div class="timer-sub" id="hud-stage">до 3 голов</div>
         </div>
+        <span class="score-orange" id="hud-score-orange">0</span>
       </div>
+      <button class="hud-btn" id="btn-sound" onclick="toggleSound()">🔊</button>
     </div>
-  </section>
-
-  <!-- Вкладка 2: Рейтинг -->
-  <section id="tab-rank" class="tab">
-    <div class="card">
-      <h3>🏆 Таблица лидеров GoalRush</h3>
-      <p>Рейтинг обновляется в реальном времени после каждого матча.</p>
-      <div id="leaderboardList"></div>
+    <div id="countdown-overlay">3</div>
+    <div class="controls-layer">
+      <div id="joystick-zone"><div id="joystick-knob"></div></div>
+      <button id="btn-dash" onclick="triggerDash()"><span style="font-size:16px;">&#8614;</span>РЫВОК</button>
+      <button id="btn-kick">УДАР</button>
     </div>
-  </section>
+  </div>
 
-  <!-- Вкладка 3: Профиль -->
-  <section id="tab-profile" class="tab">
-    <div class="card">
-      <h3>👤 Профиль в GoalRush</h3>
-      <p>Твой ранг: <b id="profRank" style="color:var(--green);">Новичок</b></p>
-      <div class="stat-grid">
-        <div class="stat-box"><b id="profRating">1000</b><span>Рейтинг</span></div>
-        <div class="stat-box"><b id="profCups">0</b><span>Кубков</span></div>
-        <div class="stat-box"><b id="profWins">0</b><span>Побед</span></div>
-      </div>
-      <button class="btn-green" onclick="inviteFriend()">📲 Позвать друга в GoalRush</button>
-    </div>
-  </section>
-</main>
-
-<nav>
-  <button class="active" onclick="switchTab('play', this)">⚽<span>Матчи</span></button>
-  <button onclick="switchTab('rank', this)">🏆<span>Рейтинг</span></button>
-  <button onclick="switchTab('profile', this)">👤<span>Профиль</span></button>
-</nav>
-
-<script src="client.js"></script>
+  <!-- МОДАЛЬНОЕ ОКНО -->
+  <div class="modal-backdrop" id="modal">
+    <div class="modal-card" id="modal-content"></div>
+  </div>
+</div>
+<script src="script.js"></script>
 </body>
 </html>
-:root {
-  --bg: #0b1120;
-  --card: #162032;
-  --green: #10b981;
-  --blue: #3b82f6;
-  --gold: #f59e0b;
-  --red: #ef4444;
-  --text: #f8fafc;
-  --muted: #94a3b8;
-}
-
-* { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-body { margin: 0; background: var(--bg); color: var(--text); padding-bottom: 74px; user-select: none; }
-
-header {
-  background: linear-gradient(135deg, #162032, #0b1120);
-  padding: 14px 16px;
-  display: flex; justify-content: space-between; align-items: center;
-  border-bottom: 1px solid rgba(255,255,255,0.08);
-  position: sticky; top: 0; z-index: 10;
-}
-.brand { font-weight: 900; font-size: 17px; letter-spacing: 0.5px; color: var(--green); }
-.player-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
-.stats { display: flex; gap: 8px; }
-.pill { background: rgba(255,255,255,0.08); padding: 6px 10px; border-radius: 20px; font-size: 13px; }
-
-main { padding: 14px; max-width: 500px; margin: 0 auto; }
-.tab { display: none; }
-.tab.active { display: block; }
-
-.card {
-  background: var(--card);
-  border-radius: 16px;
-  padding: 16px;
-  margin-bottom: 12px;
-  border: 1px solid rgba(255,255,255,0.06);
-}
-.row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-h3 { margin: 0 0 6px; font-size: 16px; }
-p { margin: 0 0 12px; font-size: 13px; color: var(--muted); line-height: 1.4; }
-
-.badge { font-size: 11px; font-weight: 700; padding: 4px 8px; border-radius: 8px; white-space: nowrap; }
-.badge.live { background: rgba(16,185,129,0.2); color: var(--green); }
-.badge.wait { background: rgba(245,158,11,0.2); color: var(--gold); }
-.badge.offline { background: rgba(59,130,246,0.2); color: var(--blue); }
-
-button {
-  width: 100%; padding: 12px; border: none; border-radius: 12px;
-  font-size: 14px; font-weight: 700; cursor: pointer;
-}
-button:disabled { opacity: 0.4; cursor: not-allowed; }
-.btn-green { background: var(--green); color: #042f2e; }
-.btn-blue { background: var(--blue); color: #fff; }
-.btn-gold { background: var(--gold); color: #271a00; }
-.btn-secondary { background: rgba(255,255,255,0.12); color: #fff; }
-.btn-cancel { background: rgba(239,68,68,0.2); color: var(--red); margin-top: 10px; }
-
-.arena-card { border: 2px solid var(--green); background: #102a27; }
-.scoreboard { font-size: 22px; font-weight: 800; text-align: center; margin: 10px 0; }
-.arena-msg { text-align: center; color: var(--gold); font-size: 14px; margin-bottom: 12px; }
-.zones { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.zone-btn { background: rgba(255,255,255,0.15); color: #fff; padding: 16px 4px; }
-.zone-btn:active { background: var(--green); color: #000; }
-
-.offline-box { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1); }
-
-.rank-row {
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 14px;
-}
-.rank-row.me { background: rgba(16,185,129,0.18); margin: 0 -8px; padding: 10px 8px; border-radius: 10px; }
-
-.stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
-.stat-box { background: rgba(0,0,0,0.25); padding: 12px; border-radius: 12px; text-align: center; }
-.stat-box b { display: block; font-size: 18px; color: var(--gold); }
-.stat-box span { font-size: 12px; color: var(--muted); }
-
-nav {
-  position: fixed; bottom: 0; left: 0; right: 0; height: 64px;
-  background: #162032; display: flex; border-top: 1px solid rgba(255,255,255,0.08);
-}
-nav button {
-  background: transparent; color: var(--muted); border-radius: 0;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px;
-}
-nav button.active { color: var(--green); }
-nav span { font-size: 18px; }
-const tg = window.Telegram?.WebApp;
-if (tg) {
-  tg.ready();
-  tg.expand();
-}
-
-const tgUser = tg?.initDataUnsafe?.user || {
-  id: "guest_" + Math.floor(Math.random() * 100000),
-  first_name: "Ярослав"
-};
-
-document.getElementById("playerName").textContent = tgUser.first_name;
-
-const socket = io();
-let currentMatchId = null;
-let moveLocked = false;
-let schedulesCache = null;
-
-function getLeagueName(rating) {
-  if (rating >= 2000) return "Легенда GoalRush";
-  if (rating >= 1500) return "Мастер";
-  if (rating >= 1200) return "Профи";
-  return "Новичок";
-}
-
-socket.on("connect", () => {
-  socket.emit("auth", { userId: tgUser.id, name: tgUser.first_name });
-});
-
-socket.on("error_msg", (msg) => {
-  if (tg?.showAlert) tg.showAlert(msg);
-  else alert(msg);
-});
-
-function startOnline(mode, title) {
-  document.getElementById("arenaCard").style.display = "block";
-  document.getElementById("matchTitle").textContent = title;
-  document.getElementById("scoreBoard").textContent = "0 : 0";
-  document.getElementById("arenaMsg").textContent = "Поиск соперника в GoalRush...";
-  document.getElementById("zoneButtons").style.display = "none";
-  document.getElementById("cancelBtn").style.display = "block";
-  socket.emit("find_match", { mode });
-}
-
-function cancelSearch() {
-  socket.emit("cancel_search");
-  document.getElementById("arenaCard").style.display = "none";
-}
-
-socket.on("match_start", (data) => {
-  currentMatchId = data.matchId;
-  moveLocked = false;
-  document.getElementById("cancelBtn").style.display = "none";
-  document.getElementById("zoneButtons").style.display = "grid";
-  document.getElementById("scoreBoard").textContent = `${data.p1.name} 0 : 0 ${data.p2.name}`;
-  document.getElementById("roundLabel").textContent = "Раунд 1/5";
-  document.getElementById("arenaMsg").textContent = "Соперник найден! Выбери угол.";
-  if (tg?.HapticFeedback) tg.HapticFeedback.impactOccurred("medium");
-});
-
-function makeMove(dir) {
-  if (!currentMatchId || moveLocked) return;
-  moveLocked = true;
-  document.getElementById("arenaMsg").textContent = "Ждём удар соперника...";
-  socket.emit("player_move", { matchId: currentMatchId, dir });
-}
-
-socket.on("round_result", (res) => {
-  moveLocked = false;
-  document.getElementById("scoreBoard").textContent = `${res.p1Score} : ${res.p2Score}`;
-  document.getElementById("roundLabel").textContent = `Раунд ${Math.min(5, res.round + 1)}/5`;
-  document.getElementById("arenaMsg").textContent = "Следующий удар! Выбери угол.";
-  if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
-});
-
-socket.on("match_end", (res) => {
-  const isWinner = res.winnerId === String(tgUser.id);
-  const text = res.winnerId === null
-    ? `Ничья ${res.p1Score}:${res.p2Score}!`
-    : isWinner
-      ? `Победа в GoalRush (${res.p1Score}:${res.p2Score})! +${res.ratingDelta} рейтинга!`
-      : `Поражение ${res.p1Score}:${res.p2Score}. Тренируйся и возвращайся!`;
-
-  if (tg?.showAlert) tg.showAlert(text);
-  else alert(text);
-
-  currentMatchId = null;
-  document.getElementById("arenaCard").style.display = "none";
-});
-
-socket.on("leaderboard_update", (list) => {
-  const me = list.find(p => p.id === String(tgUser.id));
-  if (me) {
-    const rank = getLeagueName(me.rating);
-    document.getElementById("myRating").textContent = me.rating;
-    document.getElementById("myCups").textContent = me.cups;
-    document.getElementById("leagueRank").textContent = rank;
-    document.getElementById("profRating").textContent = me.rating;
-    document.getElementById("profCups").textContent = me.cups;
-    document.getElementById("profWins").textContent = me.wins;
-    document.getElementById("profRank").textContent = rank;
-  }
-
-  document.getElementById("leaderboardList").innerHTML = list.map((p, i) => `
-    <div class="rank-row ${p.id === String(tgUser.id) ? 'me' : ''}">
-      <span><b>#${i + 1}</b> ${p.name} (🥇 ${p.cups})</span>
-      <b style="color:var(--gold);">🏆 ${p.rating}</b>
-    </div>
-  `).join("");
-});
-
-socket.on("schedule_update", (data) => {
-  schedulesCache = data;
-  renderSchedule();
-});
-
-function renderSchedule() {
-  if (!schedulesCache) return;
-  const fmt = (ts) => new Date(ts).toLocaleString("ru-RU", {
-    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"
-  });
-
-  document.getElementById("blitzTime").textContent = schedulesCache.blitz.open
-    ? "Идёт сейчас!"
-    : fmt(schedulesCache.blitz.nextTime);
-  document.getElementById("blitzBtn").disabled = !schedulesCache.blitz.open;
-
-  document.getElementById("uclTime").textContent = schedulesCache.ucl.open
-    ? "Идёт сейчас!"
-    : fmt(schedulesCache.ucl.nextTime);
-  document.getElementById("uclBtn").disabled = !schedulesCache.ucl.open;
-
-  document.getElementById("wcTime").textContent = schedulesCache.wc.open
-    ? "Финал идёт!"
-    : fmt(schedulesCache.wc.nextTime);
-  document.getElementById("wcBtn").disabled = !schedulesCache.wc.open;
-}
-
-// Офлайн товарищеский матч
-let offRound = 1, offMe = 0, offBot = 0;
-function startOffline() {
-  offRound = 1; offMe = 0; offBot = 0;
-  document.getElementById("offlineBox").style.display = "block";
-  document.getElementById("offScore").textContent = "0 : 0";
-  document.getElementById("offMsg").textContent = "Удар 1/5: выбери угол!";
-}
-
-function shootOffline(dir) {
-  if (offRound > 5) return;
-  const botDir = Math.floor(Math.random() * 3);
-  if (dir !== botDir) offMe++;
-  if (Math.random() < 0.55) offBot++;
-
-  document.getElementById("offScore").textContent = `${offMe} : ${offBot}`;
-  if (offRound === 5) {
-    document.getElementById("offMsg").textContent = `Матч окончен! Счёт ${offMe}:${offBot}`;
-    offRound = 6;
-  } else {
-    offRound++;
-    document.getElementById("offMsg").textContent = `Удар ${offRound}/5: выбери угол!`;
-  }
-}
-
-function switchTab(name, btn) {
-  document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-  document.getElementById("tab-" + name).classList.add("active");
-  document.querySelectorAll("nav button").forEach(b => b.classList.remove("active"));
-  btn.classList.add("active");
-}
-
-function inviteFriend() {
-  const shareText = "Заходи в GoalRush! Сыграем 1 на 1 по сети и побореммся за Кубок мира!";
-  const url = `https://t.me{encodeURIComponent(window.location.href)}&text=${encodeURIComponent(shareText)}`;
-  if (tg?.openTelegramLink) tg.openTelegramLink(url);
-  else window.open(url, "_blank");
-}
