@@ -228,3 +228,52 @@ h1.title { text-align: center; font-size: 24px; font-weight: 900; color: var(--t
 .sticker-opt { padding: 6px 12px; border-radius: 12px; border: 2px solid #e2e8f0; background: #fff; font-size: 13px; font-weight: 700; cursor: pointer; }
 .sticker-opt.selected { border-color: var(--blue); background: #eff6ff; }
 .sticker-opt.locked { opacity: 0.45; cursor: not-allowed; }
+/* Индикатор перезарядки (КД) на кнопке РЫВОК */
+#btn-dash {
+  overflow: hidden;
+  transition: opacity 0.15s;
+}
+#btn-dash.on-cooldown {
+  opacity: 0.6;
+  border-color: #94a3b8;
+  cursor: not-allowed;
+}
+#dash-cd-fill {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 100%;
+  background: rgba(37, 99, 235, 0.55);
+  z-index: -1;
+  transition: height 0.05s linear;
+}
+
+/* Баннер ГОЛ! по центру экрана */
+#goal-banner {
+  position: absolute;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  background: rgba(15, 23, 42, 0.45);
+  z-index: 25;
+  pointer-events: none;
+}
+.goal-text {
+  font-size: 54px;
+  font-weight: 900;
+  color: #facc15;
+  text-shadow: 0 5px 0 #1e293b, 0 0 25px rgba(250, 204, 21, 0.8);
+  animation: popIn 0.35s ease-out;
+}
+@keyframes popIn {
+  0% { transform: scale(0.4); opacity: 0; }
+  80% { transform: scale(1.1); opacity: 1; }
+  100% { transform: scale(1); }
+}
+
+.online-pill {
+  cursor: pointer;
+}
