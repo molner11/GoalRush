@@ -153,6 +153,9 @@ h1.title { text-align: center; font-size: 24px; font-weight: 900; color: var(--t
 .btn-yellow { background: var(--yellow); color: #1e293b; box-shadow: 0 4px 0 var(--yellow-shadow); }
 .btn-blue { background: var(--blue); color: #fff; box-shadow: 0 4px 0 var(--blue-shadow); }
 .btn-white { background: #fff; color: var(--text-main); border: 1px solid #cbd5e1; box-shadow: 0 3px 0 #cbd5e1; }
+/script>
+</body>
+</html>
 .tournaments-box { background: rgba(255,255,255,0.92); border-radius: 16px; padding: 10px 12px; margin-top: 2px; border: 1px solid #e2e8f0; }
 .tournaments-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 12px; font-weight: 800; color: var(--text-main); }
 .t-item { display: flex; flex-direction: column; padding: 9px 11px; background: #fff; border-radius: 13px; margin-bottom: 8px; border: 1px solid #e2e8f0; gap: 7px; }
