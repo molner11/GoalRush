@@ -24,17 +24,14 @@
     <div class="splash-status" id="splash-status">Загрузка стадиона...</div>
   </div>
 
-  <!-- ВЕРХНЯЯ ПАНЕЛЬ С ЭМБЛЕМОЙ -->
+  <!-- ВЕРХНЯЯ ПАНЕЛЬ (БЕЗ СТРЕЛКИ НАЗАД И БЕЗ КУБКА У МОНЕТ) -->
   <div class="top-bar">
-    <div style="display:flex; align-items:center; gap:8px;">
-      <button class="top-bar-btn" onclick="goHome()">&#10094;</button>
-      <div class="header-emblem" onclick="goHome()" title="GoalRush">
-        <div class="emblem-core mini-emblem">
-          <div class="emblem-net"></div>
-          <div class="emblem-ball">⚽</div>
-        </div>
-        <span class="header-brand">GR</span>
+    <div class="header-emblem" onclick="goHome()" title="На главную">
+      <div class="emblem-core mini-emblem">
+        <div class="emblem-net"></div>
+        <div class="emblem-ball">⚽</div>
       </div>
+      <span class="header-brand">GOALRUSH</span>
     </div>
 
     <div class="online-pill" onclick="openOnlineModal()">
@@ -42,10 +39,7 @@
       <span>Онлайн: <b id="ui-total-online">1</b></span>
     </div>
 
-    <div style="display:flex; align-items:center; gap:6px;">
-      <div class="coins-pill" onclick="openShopModal()">🪙 <b id="ui-coins">0</b></div>
-      <button class="top-bar-btn" onclick="openProfileModal()">🏆</button>
-    </div>
+    <div class="coins-pill" onclick="openShopModal()">🪙 <b id="ui-coins">0</b></div>
   </div>
 
   <!-- ГЛАВНОЕ МЕНЮ -->
@@ -54,6 +48,7 @@
       <div class="player-info">
         <span>👤</span>
         <span id="ui-nick">Игрок</span>
+        <span class="id-chip" id="ui-player-id">ID: 0000000</span>
         <span id="ui-stickers"></span>
         <span id="ui-admin-badge" class="admin-badge" style="display:none;">ADMIN</span>
       </div>
@@ -72,6 +67,20 @@
       Кто первым забьёт 3 — победил!
     </p>
 
+    <!-- ПАНЕЛЬ ДРУЗЕЙ, ПОИСКА ПО ID И ПРОФИЛЯ -->
+    <div class="online-friends-strip">
+      <div class="ofs-header">
+        <span>🤝 Друзья (<b id="ofs-count">0</b>)</span>
+        <div style="display:flex; gap:5px;">
+          <button class="ofs-search-btn" onclick="openFindFriendByIdModal()">🔍 Поиск по ID</button>
+          <button class="ofs-profile-btn" onclick="openProfileModal()">👤 Профиль</button>
+        </div>
+      </div>
+      <div class="ofs-list" id="ofs-inline-list">
+        <span class="ofs-empty">Нажми «Поиск по ID», чтобы найти друга и добавить</span>
+      </div>
+    </div>
+
     <div class="mode-selector">
       <div class="mode-card active" id="mode-1v1" onclick="selectMode(1)">
         <div class="dots"><span class="dot blue"></span><span class="dot orange"></span></div>
@@ -85,7 +94,7 @@
 
     <button class="btn btn-yellow" onclick="startMatchmaking('ranked')">Играть</button>
     <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px;">
-      <button class="btn btn-white" onclick="openFriendsRoom()">Позвать друга</button>
+      <button class="btn btn-white" onclick="openFriendsRoom()">🤝 Комната друзей</button>
       <button class="btn btn-blue" onclick="openShopModal()">🎉 Празднования</button>
     </div>
 
@@ -123,8 +132,9 @@
     </p>
 
     <div id="friends-actions" style="display:none;">
-      <button class="btn btn-yellow" onclick="copyInviteLink()">Скопировать ссылку-приглашение</button>
-      <button class="btn btn-blue" onclick="launchGame()">Начать игру</button>
+      <button class="btn btn-white" id="btn-copy-invite" onclick="copyInviteLink()">🔗 Скопировать ссылку-приглашение</button>
+      <button class="btn btn-white" onclick="openFindFriendByIdModal()">🔍 Позвать друга по ID</button>
+      <button class="btn btn-yellow" onclick="launchGame()">⚽ Начать игру</button>
     </div>
 
     <button class="btn btn-white" onclick="cancelMatchmaking()">Отмена</button>
