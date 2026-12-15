@@ -1,5 +1,5 @@
-const MY_ID = 'gr_' + Math.random().toString(36).slice(2, 10);
-const TOPIC_PREFIX = 'goalrush_molner11_v1/';
+const SESSION_ID = 'gr_' + Math.random().toString(36).slice(2, 10);
+const TOPIC_PREFIX = 'goalrush_molner11_v2/';
 
 const TOURNAMENT_META = {
   wc: { id: 'wc', priority: 3, title: "Чемпионат Мира", periodText: "Раз в 2 недели", sticker: "🌍", mmr: new Array(500, 300, 150), coins: new Array(900, 600, 300) },
@@ -25,7 +25,13 @@ const RANKS = [
   { name: "Легенда", min: 2200 }
 ];
 
-let playerData = JSON.parse(localStorage.getItem('goalrush_profile_v1')) || null;
+let playerData = JSON.parse(localStorage.getItem('goalrush_profile_v2')) || null;
+let globalRegistry = JSON.parse(localStorage.getItem('goalrush_local_registry_v2')) || {};
+let globalUserCounter = parseInt(localStorage.getItem('goalrush_user_counter_v2') || '0', 10);
+
+function formatSevenDigitId(num) {
+  return String(Math.max(1, num)).padStart(7, '0');
+}
 
 function getUserStickersString(data) {
   if (!data || !data.trophies) return "";
@@ -37,9 +43,37 @@ function getUserStickersString(data) {
 }
 
 function savePlayer() {
-  localStorage.setItem('goalrush_profile_v1', JSON.stringify(playerData));
+  if (!playerData) return;
+  if (!playerData.friends) playerData.friends = [];
+  localStorage.setItem('goalrush_profile_v2', JSON.stringify(playerData));
+  syncAccountToCloud(playerData);
   updateProfileUI();
+  renderFriendsStrip();
   publishPresence();
+}
+
+function syncAccountToCloud(acc) {
+  if (!acc || !acc.id) return;
+  globalRegistry[acc.id] = {
+    id: acc.id,
+    nick: acc.nick,
+    password: acc.password,
+    mmr: acc.mmr || 1000,
+    coins: acc.coins || 0,
+    isAdmin: !!acc.isAdmin,
+    ownedCelebs: acc.ownedCelebs || ['default'],
+    activeCeleb: acc.activeCeleb || 'default',
+    trophies: acc.trophies || {
+      daily25: { first: 0, second: 0, third: 0 },
+      ucl: { first: 0, second: 0, third: 0 },
+      wc: { first: 0, second: 0, third: 0 }
+    },
+    friends: acc.friends || []
+  };
+  localStorage.setItem('goalrush_local_registry_v2', JSON.stringify(globalRegistry));
+  if (typeof mqttClient !== 'undefined' && mqttClient && mqttClient.connected) {
+    mqttClient.publish(TOPIC_PREFIX + 'registry/users/' + acc.id, JSON.stringify(globalRegistry[acc.id]), { retain: true });
+  }
 }
 
 function getRankTitle(mmr) {
@@ -55,7 +89,13 @@ function updateProfileUI() {
   if (typeof playerData.coins !== 'number') playerData.coins = 0;
   if (!playerData.ownedCelebs) playerData.ownedCelebs = ['default'];
   if (!playerData.activeCeleb) playerData.activeCeleb = 'default';
+  if (!playerData.id) {
+    globalUserCounter++;
+    playerData.id = formatSevenDigitId(globalUserCounter);
+  }
   document.getElementById('ui-nick').textContent = playerData.nick;
+  const idEl = document.getElementById('ui-player-id');
+  if (idEl) idEl.textContent = 'ID: ' + playerData.id;
   document.getElementById('ui-stickers').textContent = getUserStickersString(playerData);
   document.getElementById('ui-rank').textContent = getRankTitle(playerData.mmr);
   document.getElementById('ui-coins').textContent = playerData.coins;
@@ -70,15 +110,15 @@ function runSplashLoader() {
   const bar = document.getElementById('splash-bar');
   const status = document.getElementById('splash-status');
   if (!splash) {
-    checkInitialNick();
+    checkInitialAuth();
     return;
   }
-  const randomSeconds = 5 + Math.random() * 4;
+  const randomSeconds = 4 + Math.random() * 2.5;
   const totalDurationMs = Math.round(randomSeconds * 1000);
   const startTime = Date.now();
   const steps = [
     "Подключение к стадиону...",
-    "Синхронизация игроков онлайн...",
+    "Загрузка базы игроков и ID...",
     "Подготовка газона и мяча...",
     "Выходим на поле!"
   ];
@@ -96,40 +136,96 @@ function runSplashLoader() {
         splash.style.opacity = '0';
         setTimeout(() => {
           splash.style.display = 'none';
-          checkInitialNick();
+          checkInitialAuth();
         }, 300);
-      }, 250);
+      }, 200);
     }
   }, 60);
 }
-function checkInitialNick() {
+function checkInitialAuth() {
   if (!playerData) {
-    showModal(
-      '<h3>⚽ Добро пожаловать в GoalRush!</h3>' +
-      '<p style="font-size:13px; color:#475569;">Введи своё имя. Оно сохранится навсегда и будет видно над головой (сменить можно в «Наградах»):</p>' +
-      '<input type="text" id="init-nick-input" class="nick-input" placeholder="Твой никнейм" maxlength="14">' +
-      '<button class="btn btn-yellow" onclick="confirmInitialNick()">Начать игру</button>'
-    );
+    openAuthModal('register');
   } else {
     updateProfileUI();
+    renderFriendsStrip();
     checkUrlInvite();
   }
 }
 
-function confirmInitialNick() {
-  const inp = document.getElementById('init-nick-input');
-  const val = inp ? inp.value.trim() : "";
-  if (!val) {
-    alert("Пожалуйста, введи имя!");
+function openAuthModal(tab) {
+  const isReg = tab !== 'login';
+  const nextNum = Math.max(globalUserCounter, Object.keys(globalRegistry).length) + 1;
+  const previewId = formatSevenDigitId(nextNum);
+
+  const tabsHTML =
+    '<div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px;">' +
+    '<button class="btn ' + (isReg ? 'btn-blue' : 'btn-white') + '" style="margin:0; padding:9px;" onclick="openAuthModal(\'register\')">📝 Регистрация</button>' +
+    '<button class="btn ' + (!isReg ? 'btn-blue' : 'btn-white') + '" style="margin:0; padding:9px;" onclick="openAuthModal(\'login\')">🔑 Вход</button>' +
+    '</div>';
+
+  if (isReg) {
+    showModal(
+      '<h3>⚽ Аккаунт GoalRush</h3>' +
+      tabsHTML +
+      '<div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:12px; padding:8px; margin-bottom:10px; font-size:12.5px; color:#1e40af; font-weight:800;">' +
+      'Твой будущий ID: <span style="font-size:15px;">' + previewId + '</span>' +
+      '</div>' +
+      '<input type="text" id="auth-nick-input" class="nick-input" style="margin:6px 0;" placeholder="Придумай имя (никнейм)" maxlength="14">' +
+      '<input type="text" id="auth-pass-input" class="nick-input" style="margin:6px 0;" placeholder="Придумай пароль (код)" maxlength="24">' +
+      '<div style="background:#fef2f2; border:1.5px solid #fca5a5; border-radius:12px; padding:9px; margin:8px 0 12px; font-size:12px; color:#b91c1c; font-weight:800; line-height:1.35;">' +
+      '⚠️ Сделай надёжный код и держи! Без него не сможешь зайти в свой аккаунт, придется создать новый.' +
+      '</div>' +
+      '<button class="btn btn-yellow" onclick="submitRegister()">Создать аккаунт и играть</button>'
+    );
+  } else {
+    showModal(
+      '<h3>🔑 Вход в аккаунт</h3>' +
+      tabsHTML +
+      '<p style="font-size:12.5px; color:#475569; margin:0 0 8px;">Введи своё имя и секретный код (пароль) от аккаунта:</p>' +
+      '<input type="text" id="auth-nick-input" class="nick-input" style="margin:6px 0;" placeholder="Твоё имя (никнейм)" maxlength="14">' +
+      '<input type="password" id="auth-pass-input" class="nick-input" style="margin:6px 0;" placeholder="Твой пароль (код)" maxlength="24">' +
+      '<button class="btn btn-yellow" onclick="submitLogin()">Войти в аккаунт</button>'
+    );
+  }
+}
+
+function submitRegister() {
+  const nick = (document.getElementById('auth-nick-input')?.value || '').trim().slice(0, 14);
+  const pass = (document.getElementById('auth-pass-input')?.value || '').trim();
+  if (!nick) {
+    alert("Введи имя!");
     return;
   }
+  if (pass.length < 3) {
+    alert("Придумай надёжный код (минимум 3 символа) и запомни его!");
+    return;
+  }
+
+  const allAccounts = Object.values(globalRegistry);
+  const nameTaken = allAccounts.find(u => u.nick && u.nick.toLowerCase() === nick.toLowerCase());
+  if (nameTaken) {
+    alert("Игрок с таким именем уже зарегистрирован (ID: " + nameTaken.id + "). Выбери другое имя или перейди во вкладку «Вход»!");
+    return;
+  }
+
+  const maxExistingId = allAccounts.reduce((max, u) => Math.max(max, parseInt(u.id || '0', 10)), 0);
+  globalUserCounter = Math.max(globalUserCounter, maxExistingId) + 1;
+  localStorage.setItem('goalrush_user_counter_v2', String(globalUserCounter));
+  if (typeof mqttClient !== 'undefined' && mqttClient && mqttClient.connected) {
+    mqttClient.publish(TOPIC_PREFIX + 'registry/counter', String(globalUserCounter), { retain: true });
+  }
+
+  const newId = formatSevenDigitId(globalUserCounter);
   playerData = {
-    nick: val.slice(0, 14),
+    id: newId,
+    nick: nick,
+    password: pass,
     mmr: 1000,
     coins: 0,
     isAdmin: false,
     ownedCelebs: ['default'],
     activeCeleb: 'default',
+    friends: [],
     registeredTournaments: {},
     trophies: {
       daily25: { first: 0, second: 0, third: 0 },
@@ -141,26 +237,193 @@ function confirmInitialNick() {
   closeModal();
   updateTournamentsSchedule();
   checkUrlInvite();
+  alert("Аккаунт создан! Твой личный ID: " + newId + ". Обязательно сохрани свой пароль!");
 }
 
-function openShopModal() {
-  if (!playerData) return;
-  if (!playerData.ownedCelebs) playerData.ownedCelebs = ['default'];
-  let itemsHTML = CELEBRATIONS_LIST.map(c => {
-    const owned = playerData.ownedCelebs.includes(c.id);
-    const active = playerData.activeCeleb === c.id;
-    let btnHTML = '';
-    if (active) {
-      btnHTML = '<button class="btn-reg registered" disabled>✓ Выбрано</button>';
-    } else if (owned) {
-      btnHTML = '<button class="btn-reg" onclick="selectCelebration(\'' + c.id + '\')">Выбрать</button>';
-    } else {
-      btnHTML = '<button class="btn-enter-t" onclick="buyCelebration(\'' + c.id + '\')">Купить ' + c.price + ' 🪙</button>';
-    }
-    return '<div class="shop-item">' +
-      '<div>' +
-      '<div style="font-weight:800; font-size:14px;">' + c.icon + ' ' + c.name + '</div>' +
-      '<div style="font-size:11px; color:#64748b;">' + (c.price === 0 ? 'Бесплатно' : 'Цена: ' + c.price + ' монет') + '</div>' +
+function submitLogin() {
+  const nick = (document.getElementById('auth-nick-input')?.value || '').trim();
+  const pass = (document.getElementById('auth-pass-input')?.value || '').trim();
+  if (!nick || !pass) {
+    alert("Введи имя и пароль!");
+    return;
+  }
+  const allAccounts = Object.values(globalRegistry);
+  const found = allAccounts.find(u => u.nick && u.nick.toLowerCase() === nick.toLowerCase());
+  if (!found) {
+    alert("Аккаунт с таким именем не найден! Проверь имя или зарегистрируй новый аккаунт.");
+    return;
+  }
+  if (found.password !== pass) {
+    alert("Неверный код (пароль)! Без правильного кода войти в этот аккаунт невозможно.");
+    return;
+  }
+  playerData = {
+    ...found,
+    registeredTournaments: found.registeredTournaments || {},
+    friends: found.friends || []
+  };
+  savePlayer();
+  closeModal();
+  updateTournamentsSchedule();
+  checkUrlInvite();
+}
+
+function logoutAccount() {
+  if (!confirm("Выйти из аккаунта? Убедись, что ты помнишь своё имя и код (пароль) для повторного входа!")) return;
+  localStorage.removeItem('goalrush_profile_v2');
+  playerData = null;
+  closeModal();
+  openAuthModal('login');
+}
+function renderFriendsStrip() {
+  const listEl = document.getElementById('ofs-inline-list');
+  const countEl = document.getElementById('ofs-count');
+  if (!listEl || !playerData) return;
+  const friendIds = playerData.friends || [];
+  if (countEl) countEl.textContent = friendIds.length;
+
+  if (friendIds.length === 0) {
+    listEl.innerHTML = '<span class="ofs-empty">Нажми «Поиск по ID», чтобы найти друга и добавить</span>';
+    return;
+  }
+
+  const now = Date.now();
+  listEl.innerHTML = friendIds.map(fid => {
+    const onlineObj = Object.values(onlineUsers).find(u => u.playerId === fid && (now - u.lastSeen < 12000));
+    const regObj = globalRegistry[fid];
+    const nick = onlineObj ? onlineObj.nick : (regObj ? regObj.nick : ('Игрок #' + fid));
+    const stickers = onlineObj ? (onlineObj.stickers || '') : (regObj ? getUserStickersString(regObj) : '');
+    const isOnline = !!onlineObj;
+
+    return '<div class="friend-chip" onclick="openPlayerByIdModal(\'' + fid + '\')">' +
+      '<span class="f-dot ' + (isOnline ? 'on' : '') + '"></span>' +
+      '<span>' + nick + ' ' + stickers + '</span>' +
+      '<span class="f-id">#' + fid + '</span>' +
+      '</div>';
+  }).join('');
+}
+
+function openFindFriendByIdModal() {
+  showModal(
+    '<h3>🔍 Поиск друга по ID</h3>' +
+    '<p style="font-size:12.5px; color:#475569; margin:0 0 8px;">Введи 7-значный ID игрока (например: <b>0000001</b>):</p>' +
+    '<input type="text" id="search-friend-id-input" class="nick-input" maxlength="7" placeholder="0000001">' +
+    '<button class="btn btn-blue" onclick="executeSearchFriendById()">Найти игрока</button>' +
+    '<div id="search-friend-result" style="margin-top:8px;"></div>' +
+    '<button class="btn btn-white" style="margin-top:8px;" onclick="closeModal()">Закрыть</button>'
+  );
+}
+
+function executeSearchFriendById() {
+  const raw = (document.getElementById('search-friend-id-input')?.value || '').trim().replace(/\D/g, '');
+  const resBox = document.getElementById('search-friend-result');
+  if (!raw) {
+    alert("Введи цифры ID игрока!");
+    return;
+  }
+  const targetId = formatSevenDigitId(parseInt(raw, 10));
+  if (playerData && targetId === playerData.id) {
+    resBox.innerHTML = '<div class="trophy-card" style="text-align:center;">Это твой собственный ID (<b>' + targetId + '</b>)!</div>';
+    return;
+  }
+
+  const now = Date.now();
+  const onlineMatch = Object.values(onlineUsers).find(u => u.playerId === targetId && (now - u.lastSeen < 12000));
+  const cloudMatch = globalRegistry[targetId];
+
+  if (!onlineMatch && !cloudMatch) {
+    resBox.innerHTML = '<div class="trophy-card" style="text-align:center; color:#b91c1c;">Игрок с ID <b>' + targetId + '</b> не найден. Проверь цифры!</div>';
+    return;
+  }
+
+  const nick = onlineMatch ? onlineMatch.nick : cloudMatch.nick;
+  const stickers = onlineMatch ? (onlineMatch.stickers || '') : getUserStickersString(cloudMatch);
+  const mmr = onlineMatch ? onlineMatch.mmr : (cloudMatch.mmr || 1000);
+  const isFriend = (playerData.friends || []).includes(targetId);
+
+  resBox.innerHTML =
+    '<div class="trophy-card">' +
+    '<div style="font-weight:900; font-size:15px;">👤 ' + nick + ' ' + stickers + ' <span class="id-chip">ID: ' + targetId + '</span></div>' +
+    '<div style="font-size:12px; color:#475569; margin:4px 0 8px;">Ранг: <b>' + getRankTitle(mmr) + '</b> • ' + (onlineMatch ? '🟢 В сети' : '⚪ Не в сети') + '</div>' +
+    '<div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">' +
+    '<button class="btn btn-white" style="margin:0; padding:8px; font-size:12px;" onclick="openPlayerByIdModal(\'' + targetId + '\')">👤 Профиль</button>' +
+    (isFriend
+      ? '<button class="btn btn-white" style="margin:0; padding:8px; font-size:12px;" onclick="removeFriendById(\'' + targetId + '\')">✕ Удалить</button>'
+      : '<button class="btn btn-yellow" style="margin:0; padding:8px; font-size:12px;" onclick="addFriendById(\'' + targetId + '\')">➕ В друзья</button>') +
+    '</div>' +
+    '</div>';
+}
+
+function addFriendById(targetId) {
+  if (!playerData.friends) playerData.friends = [];
+  if (!playerData.friends.includes(targetId)) {
+    playerData.friends.push(targetId);
+    savePlayer();
+  }
+  openPlayerByIdModal(targetId);
+}
+
+function removeFriendById(targetId) {
+  playerData.friends = (playerData.friends || []).filter(id => id !== targetId);
+  savePlayer();
+  openFindFriendByIdModal();
+}
+
+function openPlayerByIdModal(targetId) {
+  const now = Date.now();
+  const onlineMatch = Object.values(onlineUsers).find(u => u.playerId === targetId && (now - u.lastSeen < 12000));
+  const cloudMatch = globalRegistry[targetId];
+  const u = onlineMatch || cloudMatch;
+  if (!u) {
+    alert("Данные игрока недоступны.");
+    return;
+  }
+  const t = u.trophies || {
+    daily25: { first: 0, second: 0, third: 0 },
+    ucl: { first: 0, second: 0, third: 0 },
+    wc: { first: 0, second: 0, third: 0 }
+  };
+  const uAdminTag = u.isAdmin ? ' <span class="admin-badge">ADMIN</span>' : '';
+  const isFriend = (playerData.friends || []).includes(targetId);
+
+  let cardsHTML = ['wc', 'ucl', 'daily25'].map(key => {
+    const meta = TOURNAMENT_META[key];
+    const stats = t[key] || { first: 0, second: 0, third: 0 };
+    return '<div class="trophy-card">' +
+      '<div class="trophy-header">' + meta.sticker + ' ' + meta.title + '</div>' +
+      '<div class="medals-grid">' +
+      '<div class="medal-pill">🥇 1 место: ' + stats.first + '</div>' +
+      '<div class="medal-pill">🥈 2 место: ' + stats.second + '</div>' +
+      '<div class="medal-pill">🥉 3 место: ' + stats.third + '</div>' +
+      '</div></div>';
+  }).join('');
+
+  showModal(
+    '<h3>👤 ' + u.nick + ' ' + (onlineMatch ? (onlineMatch.stickers || '') : getUserStickersString(u)) + uAdminTag + '</h3>' +
+    '<div style="margin-bottom:6px;"><span class="id-chip">ID: ' + targetId + '</span> • ' + (onlineMatch ? '<b>🟢 В сети</b>' : '⚪ Не в сети') + '</div>' +
+    '<p style="font-size:13px; font-weight:700; color:#2563eb; margin:0 0 10px;">Ранг: ' + getRankTitle(u.mmr || 1000) + '</p>' +
+    '<div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">' +
+    (isFriend
+      ? '<button class="btn btn-white" style="margin:0; font-size:12px;" onclick="removeFriendById(\'' + targetId + '\')">✕ Удалить из друзей</button>'
+      : '<button class="btn btn-yellow" style="margin:0; font-size:12px;" onclick="addFriendById(\'' + targetId + '\')">➕ Добавить в друзья</button>') +
+    '<button class="btn btn-blue" style="margin:0; font-size:12px;" onclick="inviteFriendToRoom(\'' + targetId + '\')">🤝 Позвать играть</button>' +
+    '</div>' +
+    '<div style="font-weight:800; font-size:13px; text-align:left; margin:6px 0;">Трофеи игрока:</div>' +
+    cardsHTML +
+    '<button class="btn btn-white" style="margin-top:8px;" onclick="closeModal()">Закрыть</button>'
+  );
+}
+
+function inviteFriendToRoom(targetId) {
+  closeModal();
+  if (document.getElementById('lobby-screen').classList.contains('active') && currentMatchType === 'friends') {
+    copyInviteLink();
+    return;
+  }
+  openFriendsRoom();
+  setTimeout(() => copyInviteLink(), 150);
+}
+ '<div style="font-size:11px; color:#64748b;">' + (c.price === 0 ? 'Бесплатно' : 'Цена: ' + c.price + ' монет') + '</div>' +
       '</div>' +
       '<div>' + btnHTML + '</div>' +
       '</div>';
@@ -195,6 +458,7 @@ function selectCelebration(id) {
   savePlayer();
   openShopModal();
 }
+
 let onlineUsers = {};
 let mqttClient = null;
 let netRoomId = null;
@@ -203,23 +467,47 @@ let remoteOpponent = null;
 
 function initNetwork() {
   if (typeof mqtt === 'undefined') return;
-  mqttClient = mqtt.connect('wss://broker.emqx.io:8084/mqtt', { clientId: MY_ID });
+  mqttClient = mqtt.connect('wss://broker.emqx.io:8084/mqtt', { clientId: SESSION_ID });
   mqttClient.on('connect', () => {
     const dot = document.getElementById('net-status-dot');
     if (dot) dot.classList.add('connected');
     mqttClient.subscribe(TOPIC_PREFIX + 'presence/#');
     mqttClient.subscribe(TOPIC_PREFIX + 'matchmaking/#');
+    mqttClient.subscribe(TOPIC_PREFIX + 'registry/counter');
+    mqttClient.subscribe(TOPIC_PREFIX + 'registry/users/#');
     if (netRoomId) mqttClient.subscribe(TOPIC_PREFIX + 'room/' + netRoomId);
+    if (playerData) syncAccountToCloud(playerData);
     publishPresence();
     setInterval(publishPresence, 4000);
   });
   mqttClient.on('message', (topic, payload) => {
     try {
-      const data = JSON.parse(payload.toString());
-      if (topic.startsWith(TOPIC_PREFIX + 'presence/')) {
+      const rawStr = payload.toString();
+      if (topic === TOPIC_PREFIX + 'registry/counter') {
+        const netCounter = parseInt(rawStr, 10);
+        if (!isNaN(netCounter) && netCounter > globalUserCounter) {
+          globalUserCounter = netCounter;
+          localStorage.setItem('goalrush_user_counter_v2', String(globalUserCounter));
+        }
+        return;
+      }
+      const data = JSON.parse(rawStr);
+      if (topic.startsWith(TOPIC_PREFIX + 'registry/users/')) {
+        if (data && data.id) {
+          globalRegistry[data.id] = data;
+          localStorage.setItem('goalrush_local_registry_v2', JSON.stringify(globalRegistry));
+          const numId = parseInt(data.id, 10);
+          if (!isNaN(numId) && numId > globalUserCounter) {
+            globalUserCounter = numId;
+            localStorage.setItem('goalrush_user_counter_v2', String(globalUserCounter));
+          }
+          renderFriendsStrip();
+        }
+      } else if (topic.startsWith(TOPIC_PREFIX + 'presence/')) {
         const uid = topic.split('/').pop();
         onlineUsers[uid] = { ...data, lastSeen: Date.now() };
         refreshOnlineCounters();
+        renderFriendsStrip();
       } else if (topic.startsWith(TOPIC_PREFIX + 'matchmaking/')) {
         handleMatchmakingMsg(data);
       } else if (netRoomId && topic === TOPIC_PREFIX + 'room/' + netRoomId) {
@@ -232,6 +520,7 @@ function initNetwork() {
 function publishPresence() {
   if (!mqttClient || !mqttClient.connected || !playerData) return;
   const msg = {
+    playerId: playerData.id,
     nick: playerData.nick,
     stickers: getUserStickersString(playerData),
     isAdmin: !!playerData.isAdmin,
@@ -239,7 +528,7 @@ function publishPresence() {
     trophies: playerData.trophies,
     regs: playerData.registeredTournaments || {}
   };
-  mqttClient.publish(TOPIC_PREFIX + 'presence/' + MY_ID, JSON.stringify(msg), { retain: false });
+  mqttClient.publish(TOPIC_PREFIX + 'presence/' + SESSION_ID, JSON.stringify(msg), { retain: false });
 }
 
 function refreshOnlineCounters() {
@@ -252,7 +541,7 @@ function refreshOnlineCounters() {
     if (playerData.registeredTournaments.daily25) regCounts.daily25++;
   }
   for (let uid in onlineUsers) {
-    if (uid === MY_ID) continue;
+    if (uid === SESSION_ID) continue;
     if (now - onlineUsers[uid].lastSeen < 12000) {
       activeCount++;
       const r = onlineUsers[uid].regs || {};
@@ -276,58 +565,27 @@ function openOnlineModal() {
   const now = Date.now();
   const myStickers = getUserStickersString(playerData);
   const myAdminTag = playerData.isAdmin ? ' <span class="admin-badge">ADMIN</span>' : '';
-  let listHTML = '<div class="shop-item">' +
-    '<div style="font-weight:800;">👤 ' + playerData.nick + ' ' + myStickers + myAdminTag + ' (Ты)</div>' +
+  let listHTML = '<div class="shop-item" style="cursor:pointer;" onclick="openProfileModal()">' +
+    '<div><b>👤 ' + playerData.nick + ' ' + myStickers + '</b>' + myAdminTag + ' <span class="id-chip">ID: ' + playerData.id + '</span> (Ты)</div>' +
     '<div class="rank-badge">' + getRankTitle(playerData.mmr) + '</div>' +
     '</div>';
   for (let uid in onlineUsers) {
-    if (uid === MY_ID) continue;
+    if (uid === SESSION_ID) continue;
     const u = onlineUsers[uid];
     if (now - u.lastSeen < 12000) {
       const uAdminTag = u.isAdmin ? ' <span class="admin-badge">ADMIN</span>' : '';
-      listHTML += '<div class="shop-item" style="cursor:pointer;" onclick="openOtherPlayerProfile(\'' + uid + '\')">' +
-        '<div style="font-weight:800;">👤 ' + u.nick + ' ' + (u.stickers || '') + uAdminTag + '</div>' +
+      const pid = u.playerId || '0000000';
+      listHTML += '<div class="shop-item" style="cursor:pointer;" onclick="openPlayerByIdModal(\'' + pid + '\')">' +
+        '<div><b>👤 ' + u.nick + ' ' + (u.stickers || '') + '</b>' + uAdminTag + ' <span class="id-chip">ID: ' + pid + '</span></div>' +
         '<div class="rank-badge">' + getRankTitle(u.mmr || 1000) + '</div>' +
         '</div>';
     }
   }
   showModal(
     '<h3>🟢 Игроки онлайн</h3>' +
-    '<p style="font-size:12px; color:#64748b; margin-bottom:10px;">Нажми на игрока, чтобы посмотреть его профиль и трофеи</p>' +
+    '<p style="font-size:12px; color:#64748b; margin-bottom:10px;">Нажми на игрока, чтобы посмотреть профиль, ID и добавить в друзья</p>' +
     '<div>' + listHTML + '</div>' +
     '<button class="btn btn-white" style="margin-top:8px;" onclick="closeModal()">Закрыть</button>'
-  );
-}
-
-function openOtherPlayerProfile(uid) {
-  const u = onlineUsers[uid];
-  if (!u) {
-    alert("Игрок вышел из сети.");
-    return;
-  }
-  const t = u.trophies || {
-    daily25: { first: 0, second: 0, third: 0 },
-    ucl: { first: 0, second: 0, third: 0 },
-    wc: { first: 0, second: 0, third: 0 }
-  };
-  const uAdminTag = u.isAdmin ? ' <span class="admin-badge">ADMIN</span>' : '';
-  let cardsHTML = ['wc', 'ucl', 'daily25'].map(key => {
-    const meta = TOURNAMENT_META[key];
-    const stats = t[key] || { first: 0, second: 0, third: 0 };
-    return '<div class="trophy-card">' +
-      '<div class="trophy-header">' + meta.sticker + ' ' + meta.title + '</div>' +
-      '<div class="medals-grid">' +
-      '<div class="medal-pill">🥇 1 место: ' + stats.first + '</div>' +
-      '<div class="medal-pill">🥈 2 место: ' + stats.second + '</div>' +
-      '<div class="medal-pill">🥉 3 место: ' + stats.third + '</div>' +
-      '</div></div>';
-  }).join('');
-  showModal(
-    '<h3>👤 ' + u.nick + ' ' + (u.stickers || '') + uAdminTag + '</h3>' +
-    '<p style="font-size:13px; font-weight:700; color:#2563eb;">Ранг: ' + getRankTitle(u.mmr || 1000) + '</p>' +
-    '<div style="font-weight:800; font-size:13px; text-align:left; margin:8px 0;">Трофеи игрока:</div>' +
-    cardsHTML +
-    '<button class="btn btn-white" style="margin-top:8px;" onclick="openOnlineModal()">Назад к списку</button>'
   );
 }
 function toggleRegistration(tKey) {
@@ -476,6 +734,7 @@ function formatDiff(ms) {
 }
 
 setInterval(updateTournamentsSchedule, 5000);
+
 let tournamentState = {
   active: false,
   type: 'daily25',
@@ -548,6 +807,12 @@ function openBracketModal() {
   );
 }
 
+function copyMyPlayerId() {
+  if (!playerData || !playerData.id) return;
+  navigator.clipboard?.writeText(playerData.id);
+  alert("Твой ID (" + playerData.id + ") скопирован! Отправь его другу для поиска.");
+}
+
 function openProfileModal() {
   if (!playerData) return;
   const t = playerData.trophies;
@@ -559,7 +824,7 @@ function openProfileModal() {
     return '<div class="trophy-card">' +
       '<div class="trophy-header">' +
       '<span>' + meta.sticker + ' ' + meta.title + ' (' + meta.periodText + ')</span>' +
-      '<span style="font-size:11px; color:' + (stats.first > 0 ? '#16a34a' : '#94a3b8') + ';">' + (stats.first > 0 ? 'Стикер открыт ✓' : 'Нет 1 места') + '</span>' +
+     '<span style="font-size:11px; color:' + (stats.first > 0 ? '#16a34a' : '#94a3b8') + ';">' + (stats.first > 0 ? 'Стикер открыт ✓' : 'Нет 1 места') + '</span>' +
       '</div>' +
       '<div class="medals-grid">' +
       '<div class="medal-pill">🥇 1 место: ' + stats.first + '</div>' +
@@ -567,17 +832,24 @@ function openProfileModal() {
       '<div class="medal-pill">🥉 3 место: ' + stats.third + '</div>' +
       '</div></div>';
   }).join('');
+
   showModal(
     '<h3>👤 ' + playerData.nick + ' ' + stickersStr + adminBadge + '</h3>' +
-    '<p style="font-size:13px; color:#475569; margin:4px 0 10px;">Ранг: <b>' + getRankTitle(playerData.mmr) + '</b> • Монеты: <b>🪙 ' + (playerData.coins || 0) + '</b></p>' +
-    '<div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">' +
-    '<button class="btn btn-white" style="margin:0; font-size:13px;" onclick="changeNick()">✏️ Сменить ник</button>' +
-    '<button class="btn btn-blue" style="margin:0; font-size:13px;" onclick="openAdminCodeModal()">🔐 Код доступа</button>' +
+    '<div style="display:flex; justify-content:center; align-items:center; gap:6px; margin-bottom:6px;">' +
+    '<span class="id-chip">ID: ' + playerData.id + '</span>' +
+    '<button class="btn-reg" style="padding:3px 8px; font-size:11px;" onclick="copyMyPlayerId()">📋 Копировать ID</button>' +
     '</div>' +
-    '<p style="font-size:11.5px; color:#64748b; margin-bottom:10px;">Все выигранные стикеры (🌍 👑 🏆) автоматически отображаются рядом с твоим ником!</p>' +
+    '<p style="font-size:13px; font-weight:700; color:#2563eb; margin:0 0 10px;">Ранг: ' + getRankTitle(playerData.mmr) + ' • Монеты: 🪙 ' + (playerData.coins || 0) + '</p>' +
+    '<div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">' +
+    '<button class="btn btn-white" style="margin:0; font-size:12.5px;" onclick="changeNick()">✏️ Сменить ник</button>' +
+    '<button class="btn btn-blue" style="margin:0; font-size:12.5px;" onclick="openAdminCodeModal()">🔐 Код доступа</button>' +
+    '</div>' +
     '<div style="font-weight:800; font-size:13px; text-align:left; margin-bottom:6px;">Мои награды в турнирах:</div>' +
     cardsHTML +
-    '<button class="btn btn-white" style="margin-top:6px;" onclick="closeModal()">Закрыть</button>'
+    '<div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">' +
+    '<button class="btn btn-white" style="margin:0; font-size:12.5px; color:#b91c1c; border-color:#fca5a5;" onclick="logoutAccount()">🚪 Выйти</button>' +
+    '<button class="btn btn-white" style="margin:0; font-size:12.5px;" onclick="closeModal()">Закрыть</button>' +
+    '</div>'
   );
 }
 
@@ -607,7 +879,13 @@ function verifyAdminCode() {
 function changeNick() {
   const newNick = prompt("Введи новый никнейм:", playerData.nick);
   if (newNick && newNick.trim()) {
-    playerData.nick = newNick.trim().slice(0, 14);
+    const trimmed = newNick.trim().slice(0, 14);
+    const taken = Object.values(globalRegistry).find(u => u.id !== playerData.id && u.nick && u.nick.toLowerCase() === trimmed.toLowerCase());
+    if (taken) {
+      alert("Это имя уже занято другим игроком!");
+      return;
+    }
+    playerData.nick = trimmed;
     savePlayer();
     openProfileModal();
   }
@@ -630,9 +908,11 @@ function goHome() {
 }
 
 function selectMode(m) {
-  selectedMode = m;
-  document.getElementById('mode-1v1').classList.toggle('active', m === 1);
-  document.getElementById('mode-2v2').classList.toggle('active', m === 2);
+  selectedMode = m === 2 ? 2 : 1;
+  const card1 = document.getElementById('mode-1v1');
+  const card2 = document.getElementById('mode-2v2');
+  if (card1) card1.classList.toggle('active', selectedMode === 1);
+  if (card2) card2.classList.toggle('active', selectedMode === 2);
 }
 
 function startMatchmaking(type) {
@@ -640,7 +920,7 @@ function startMatchmaking(type) {
   if (type === 'ranked') tournamentState.active = false;
   remoteOpponent = null;
   isRoomHost = true;
-  netRoomId = 'room_' + MY_ID;
+  netRoomId = 'room_' + SESSION_ID;
   searchingNet = true;
   showScreen('lobby-screen');
   document.getElementById('friends-actions').style.display = 'none';
@@ -654,7 +934,7 @@ function startMatchmaking(type) {
     document.getElementById('lobby-subtitle').textContent = 'Сетка ' + tournamentState.bracketSize + ' • ' + currentStageName;
   } else {
     bracketBar.style.display = 'none';
-    document.getElementById('lobby-title').textContent = "GoalRush";
+    document.getElementById('lobby-title').textContent = "GoalRush (" + (selectedMode === 1 ? "1 на 1" : "2 на 2") + ")";
     document.getElementById('lobby-subtitle').textContent = "Поиск реальных игроков...";
   }
   renderLobbySlots(false);
@@ -663,7 +943,8 @@ function startMatchmaking(type) {
   lobbyInterval = setInterval(() => {
     if (searchingNet && mqttClient && mqttClient.connected && !remoteOpponent) {
       mqttClient.publish(TOPIC_PREFIX + 'matchmaking/seek', JSON.stringify({
-        sender: MY_ID,
+        sender: SESSION_ID,
+        playerId: playerData.id,
         nick: playerData.nick,
         stickers: getUserStickersString(playerData),
         isAdmin: !!playerData.isAdmin,
@@ -686,17 +967,18 @@ function startMatchmaking(type) {
 }
 
 function handleMatchmakingMsg(data) {
-  if (!searchingNet || data.sender === MY_ID) return;
+  if (!searchingNet || data.sender === SESSION_ID) return;
   if (data.mode === selectedMode && data.type === currentMatchType && !remoteOpponent) {
-    if (MY_ID < data.sender) {
+    if (SESSION_ID < data.sender) {
       isRoomHost = true;
-      netRoomId = 'room_' + MY_ID + '_' + data.sender;
+      netRoomId = 'room_' + SESSION_ID + '_' + data.sender;
     } else {
       isRoomHost = false;
-      netRoomId = 'room_' + data.sender + '_' + MY_ID;
+      netRoomId = 'room_' + data.sender + '_' + SESSION_ID;
     }
     remoteOpponent = {
       id: data.sender,
+      playerId: data.playerId || '0000000',
       nick: data.nick,
       stickers: data.stickers || "",
       isAdmin: !!data.isAdmin
@@ -706,19 +988,27 @@ function handleMatchmakingMsg(data) {
   }
 }
 
-function openFriendsRoom(customRoomCode) {
+function openFriendsRoom(customRoomCode, forcedMode) {
   currentMatchType = 'friends';
   tournamentState.active = false;
-  selectedMode = 2;
+  if (forcedMode === 1 || forcedMode === 2) {
+    selectMode(forcedMode);
+  }
   remoteOpponent = null;
   isRoomHost = !customRoomCode;
-  netRoomId = customRoomCode || ('friend_' + Math.floor(1000 + Math.random() * 9000));
+  netRoomId = customRoomCode || ('friend_' + Math.floor(1000 + Math.random() * 9000) + '_m' + selectedMode);
+
+  if (customRoomCode && customRoomCode.endsWith('_m1')) selectMode(1);
+  if (customRoomCode && customRoomCode.endsWith('_m2')) selectMode(2);
+
   if (mqttClient && mqttClient.connected) {
     mqttClient.subscribe(TOPIC_PREFIX + 'room/' + netRoomId);
     mqttClient.publish(TOPIC_PREFIX + 'room/' + netRoomId, JSON.stringify({
-      sender: MY_ID,
+      sender: SESSION_ID,
+      mode: selectedMode,
       joinFriend: {
-        id: MY_ID,
+        id: SESSION_ID,
+        playerId: playerData.id,
         nick: playerData.nick,
         stickers: getUserStickersString(playerData),
         isAdmin: !!playerData.isAdmin
@@ -727,12 +1017,14 @@ function openFriendsRoom(customRoomCode) {
   }
   showScreen('lobby-screen');
   document.getElementById('tournament-bracket-bar').style.display = 'none';
-  document.getElementById('lobby-title').textContent = "GoalRush";
-  document.getElementById('lobby-subtitle').textContent = 'Комната друзей #' + (netRoomId.split('_') || netRoomId);
+  document.getElementById('lobby-title').textContent = "Комната друзей (" + (selectedMode === 1 ? "1 на 1" : "2 на 2") + ")";
+  document.getElementById('lobby-subtitle').textContent = 'Код комнаты #' + (netRoomId.split('_') || netRoomId);
   document.getElementById('lobby-timer-text').textContent = isRoomHost
-    ? "Отправь ссылку другу — свободные места займут боты."
-    : "Ожидаем, когда создатель комнаты нажмёт «Начать игру»...";
+    ? "Отправь ссылку другу или позови по ID — свободные места займут боты."
+    : "Подключено! Ожидаем, когда создатель комнаты нажмёт «Начать игру»...";
   document.getElementById('friends-actions').style.display = isRoomHost ? 'block' : 'none';
+  const copyBtn = document.getElementById('btn-copy-invite');
+  if (copyBtn) copyBtn.textContent = "🔗 Скопировать ссылку-приглашение";
   renderLobbySlots(true);
 }
 
@@ -766,7 +1058,13 @@ function renderLobbySlots(isFriends) {
 function copyInviteLink() {
   const inviteUrl = window.location.origin + window.location.pathname + '?room=' + netRoomId;
   navigator.clipboard?.writeText(inviteUrl);
-  alert("Ссылка-приглашение в комнату скопирована! Отправь её другу.");
+  const copyBtn = document.getElementById('btn-copy-invite');
+  if (copyBtn) {
+    copyBtn.textContent = "✅ Ссылка скопирована! Отправь другу";
+    setTimeout(() => {
+      copyBtn.textContent = "🔗 Скопировать ссылку-приглашение";
+    }, 2500);
+  }
 }
 
 function cancelMatchmaking() {
@@ -795,7 +1093,7 @@ let timerInterval = null;
 let animFrame = null;
 let isOvertime = false;
 let field = { w: 400, h: 750, goalW: 135 };
-let ball = { x: 200, y: 375, vx: 0, vy: 0, r: 11, owner: null, pickupCd: 0, lastTouch: null };
+let ball = { x: 200, y: 375, vx: 0, vy: 0, r: 11, owner: null, pickupCd: 0, lastTouch: null, dribblePhase: 0 };
 let players = [];
 let goalkeepers = [];
 let kickCharge = 0;
@@ -807,6 +1105,7 @@ let replayIdx = 0;
 let replayAuthorIsUser = false;
 let replayEndCallback = null;
 let activeGoalCelebration = null;
+let matchScorers = {};
 
 canvas.addEventListener('pointerdown', () => {
   if (isReplaying && replayAuthorIsUser) {
@@ -887,7 +1186,7 @@ function executeKick() {
 
 function launchGame() {
   if (currentMatchType === 'friends' && isRoomHost && mqttClient && mqttClient.connected) {
-    mqttClient.publish(TOPIC_PREFIX + 'room/' + netRoomId, JSON.stringify({ sender: MY_ID, startFriendGame: true }));
+    mqttClient.publish(TOPIC_PREFIX + 'room/' + netRoomId, JSON.stringify({ sender: SESSION_ID, mode: selectedMode, startFriendGame: true }));
   }
   showScreen('game-screen');
   const rect = document.getElementById('game-screen').getBoundingClientRect();
@@ -907,6 +1206,7 @@ function launchGame() {
   scoreOrange = 0;
   matchSeconds = 180;
   isOvertime = false;
+  matchScorers = {};
   updateScoreHUD();
   setupPositions();
   startCountdown();
@@ -920,6 +1220,7 @@ function setupPositions() {
   ball.owner = null;
   ball.pickupCd = 0;
   ball.lastTouch = null;
+  ball.dribblePhase = 0;
   replayBuffer = [];
   isReplaying = false;
   activeGoalCelebration = null;
@@ -942,15 +1243,18 @@ function setupPositions() {
   }
 }
 function handleRoomSyncMsg(data) {
-  if (data.sender === MY_ID) return;
+  if (data.sender === SESSION_ID) return;
   if (data.joinFriend && currentMatchType === 'friends' && !remoteOpponent) {
     remoteOpponent = data.joinFriend;
+    if (data.mode === 1 || data.mode === 2) selectMode(data.mode);
     renderLobbySlots(true);
     if (isRoomHost && mqttClient && mqttClient.connected) {
       mqttClient.publish(TOPIC_PREFIX + 'room/' + netRoomId, JSON.stringify({
-        sender: MY_ID,
+        sender: SESSION_ID,
+        mode: selectedMode,
         joinFriend: {
-          id: MY_ID,
+          id: SESSION_ID,
+          playerId: playerData.id,
           nick: playerData.nick,
           stickers: getUserStickersString(playerData),
           isAdmin: !!playerData.isAdmin
@@ -960,6 +1264,7 @@ function handleRoomSyncMsg(data) {
     return;
   }
   if (data.startFriendGame && currentMatchType === 'friends' && !isRoomHost && !gameActive) {
+    if (data.mode === 1 || data.mode === 2) selectMode(data.mode);
     launchGame();
     return;
   }
@@ -1035,11 +1340,13 @@ function gameLoop() {
 }
 
 function recordReplayFrame() {
+  const ownerIdx = players.indexOf(ball.owner);
   replayBuffer.push({
-    ball: { x: ball.x, y: ball.y },
+    ball: { x: ball.x, y: ball.y, ownerIdx: ownerIdx },
     players: players.map(p => ({
       x: p.x, y: p.y, r: p.r, team: p.team, isUser: p.isUser,
-      isAdmin: p.isAdmin, name: p.name, step: p.step, kickAnim: p.kickAnim, dashTimer: p.dashTimer
+      isAdmin: p.isAdmin, name: p.name, step: p.step, kickAnim: p.kickAnim,
+      dashTimer: p.dashTimer, feintTimer: p.feintTimer, hasBall: ball.owner === p
     })),
     goalkeepers: goalkeepers.map(g => ({
       x: g.x, y: g.y, r: g.r, team: g.team, step: g.step, diveX: g.diveX, diveTimer: g.diveTimer
@@ -1091,72 +1398,72 @@ function updatePhysics() {
   me.vx = ix * speed;
   me.vy = iy * speed;
 
-  const stageBonus = tournamentState.active ? Math.min(0.8, tournamentState.currentRoundIdx * 0.1) : 0;
-  const botBaseSpeed = 3.1 + stageBonus;
+  const botBaseSpeed = 2.75;
 
   for (let i = 1; i < players.length; i++) {
     const bot = players[i];
     if (bot.isRemote) continue;
+    bot.dashTimer = 0;
+    bot.dashCd = 0;
+
     if (bot.stunTimer > 0) {
       bot.stunTimer--;
       bot.vx = 0;
       bot.vy = 0;
       continue;
     }
+
     if (ball.owner === bot) {
       const enemyGoalY = bot.team === 'orange' ? field.h - 48 : 48;
       const enemyGk = goalkeepers.find(g => g.team !== bot.team);
       let targetX = field.w / 2;
       let targetY = enemyGoalY;
-      const nearestDefender = players.find(p => p.team !== bot.team && Math.hypot(p.x - bot.x, p.y - bot.y) < 88);
+
+      const threat = players.find(p => p.team !== bot.team && Math.hypot(p.x - bot.x, p.y - bot.y) < 125);
       const distToGk = enemyGk ? Math.hypot(enemyGk.x - bot.x, enemyGk.y - bot.y) : 999;
+
       if (bot.feintTimer > 0) {
         bot.feintTimer--;
-        targetX = Math.max(40, Math.min(field.w - 40, bot.x + bot.feintDir * 110));
-        targetY = bot.y + (bot.team === 'orange' ? 65 : -65);
-      } else if (nearestDefender || distToGk < 115) {
-        if (Math.random() < 0.5) {
-          bot.feintDir = bot.x < field.w / 2 ? 1 : -1;
-          bot.feintTimer = 28;
-        } else {
-          ball.owner = null;
-          ball.pickupCd = 20;
-          ball.vx = (Math.random() - 0.5) * 4;
-          ball.vy = (bot.team === 'orange' ? 1 : -1) * 4.5;
-          bot.stunTimer = 18;
-          continue;
-        }
+        targetX = Math.max(36, Math.min(field.w - 36, bot.x + bot.feintDir * 135));
+        targetY = bot.y + (bot.team === 'orange' ? 45 : -45);
+      } else if (threat || distToGk < 120) {
+        const blockerX = threat ? threat.x : enemyGk.x;
+        if (blockerX > field.w * 0.6) bot.feintDir = -1;
+        else if (blockerX < field.w * 0.4) bot.feintDir = 1;
+        else bot.feintDir = bot.x >= blockerX ? 1 : -1;
+        bot.feintTimer = 38;
+        targetX = Math.max(36, Math.min(field.w - 36, bot.x + bot.feintDir * 135));
+        targetY = bot.y + (bot.team === 'orange' ? 45 : -45);
       }
+
       const distToGoal = Math.abs(enemyGoalY - bot.y);
-      if (distToGoal < 145 && bot.feintTimer <= 0) {
+      if (distToGoal < 140 && bot.feintTimer <= 10) {
         bot.kickAnim = 12;
-        const cornerOffset = (enemyGk && enemyGk.x > field.w / 2) ? -field.goalW * 0.34 : field.goalW * 0.34;
+        const cornerOffset = (enemyGk && enemyGk.x > field.w / 2) ? -field.goalW * 0.35 : field.goalW * 0.35;
         const shotX = (field.w / 2) + cornerOffset;
         const ang = Math.atan2(enemyGoalY - bot.y, shotX - bot.x);
         ball.lastTouch = bot;
         ball.owner = null;
         ball.pickupCd = 18;
-        ball.vx = Math.cos(ang) * 12.5;
-        ball.vy = Math.sin(ang) * 12.5;
+        ball.vx = Math.cos(ang) * 11.8;
+        ball.vy = Math.sin(ang) * 11.8;
         playBeep(380, 0.07);
         continue;
       }
+
       const dx = targetX - bot.x;
       const dy = targetY - bot.y;
       const d = Math.hypot(dx, dy) || 1;
-      bot.vx = (dx / d) * (botBaseSpeed * 0.95);
-      bot.vy = (dy / d) * (botBaseSpeed * 0.95);
+      const dodgeMult = bot.feintTimer > 0 ? 1.05 : 0.94;
+      bot.vx = (dx / d) * (botBaseSpeed * dodgeMult);
+      bot.vy = (dy / d) * (botBaseSpeed * dodgeMult);
     } else {
+      bot.feintTimer = 0;
       const dx = ball.x - bot.x;
       const dy = ball.y - bot.y;
       const d = Math.hypot(dx, dy) || 1;
-      if (d < 85 && bot.dashCd <= 0 && ball.owner && ball.owner.team !== bot.team) {
-        bot.dashTimer = 45;
-        bot.dashCd = 120;
-      }
-      const curSpd = bot.dashTimer > 0 ? botBaseSpeed * 1.45 : botBaseSpeed;
-      bot.vx = (dx / d) * curSpd;
-      bot.vy = (dy / d) * curSpd;
+      bot.vx = (dx / d) * botBaseSpeed;
+      bot.vy = (dy / d) * botBaseSpeed;
     }
   }
 
@@ -1170,7 +1477,7 @@ function updatePhysics() {
       if (Math.hypot(p.vx, p.vy) > 0.2) p.step += 0.28;
     }
     const dist = Math.hypot(ball.x - p.x, ball.y - p.y);
-    if (!ball.owner && ball.pickupCd <= 0 && dist < p.r + ball.r + 4) {
+    if (!ball.owner && ball.pickupCd <= 0 && dist < p.r + ball.r + 6) {
       ball.owner = p;
       ball.lastTouch = p;
       ball.vx = 0;
@@ -1200,8 +1507,16 @@ function updatePhysics() {
 
   if (ball.owner) {
     const aim = getAimAngle(ball.owner);
-    ball.x = ball.owner.x + Math.cos(aim) * (ball.owner.r + ball.r - 2);
-    ball.y = ball.owner.y + Math.sin(aim) * (ball.owner.r + ball.r - 2);
+    const spd = Math.hypot(ball.owner.vx, ball.owner.vy);
+    if (spd > 0.25) ball.dribblePhase += 0.35;
+    const sideWobble = Math.sin(ball.dribblePhase) * (spd > 0.25 ? 4.5 : 0);
+    const perpX = -Math.sin(aim) * sideWobble;
+    const perpY = Math.cos(aim) * sideWobble;
+    const holdDist = ball.owner.r + ball.r - 1;
+    const targetBallX = ball.owner.x + Math.cos(aim) * holdDist + perpX;
+    const targetBallY = ball.owner.y + Math.sin(aim) * holdDist + perpY;
+    ball.x += (targetBallX - ball.x) * 0.55;
+    ball.y += (targetBallY - ball.y) * 0.55;
     ball.vx = ball.owner.vx;
     ball.vy = ball.owner.vy;
   } else {
@@ -1229,7 +1544,7 @@ function updatePhysics() {
     const ballApproaching = (gk.team === 'blue' && ball.vy > 3 && ball.y > field.h * 0.65) ||
       (gk.team === 'orange' && ball.vy < -3 && ball.y < field.h * 0.35);
     if (ballApproaching && gk.diveTimer <= 0 && gk.saveIgnoreTimer <= 0 && Math.abs(ball.x - gk.x) > 14) {
-          gk.diveTimer = 18;
+      gk.diveTimer = 18;
       gk.diveX = Math.sign(ball.x - gk.x) * 4.2;
     }
     const dist = Math.hypot(ball.x - gk.x, ball.y - gk.y);
@@ -1266,7 +1581,7 @@ function updatePhysics() {
   netSyncTick++;
   if (remoteOpponent && mqttClient && mqttClient.connected && netSyncTick % 3 === 0) {
     const payload = {
-      sender: MY_ID,
+      sender: SESSION_ID,
       me: { nx: me.x / field.w, ny: me.y / field.h }
     };
     if (isRoomHost) {
@@ -1275,10 +1590,20 @@ function updatePhysics() {
     mqttClient.publish(TOPIC_PREFIX + 'room/' + netRoomId, JSON.stringify(payload));
   }
 }
+
 function onGoal(scoringTeam) {
   updateScoreHUD();
   playBeep(600, 0.25);
   const scorer = ball.lastTouch || players.find(p => p.team === scoringTeam) || players[0];
+
+  // Записываем автора гола в статистику текущего матча
+  const scorerName = scorer ? scorer.name : (scoringTeam === 'blue' ? 'Синие' : 'Оранжевые');
+  const scorerKey = scorerName + '|' + scoringTeam;
+  if (!matchScorers[scorerKey]) {
+    matchScorers[scorerKey] = { name: scorerName, team: scoringTeam, goals: 0 };
+  }
+  matchScorers[scorerKey].goals++;
+
   ball.owner = null;
   replayAuthorIsUser = !!(scorer && scorer.isUser);
   const celebId = (scorer && scorer.isUser && playerData) ? playerData.activeCeleb : 'default';
@@ -1294,7 +1619,7 @@ function onGoal(scoringTeam) {
   const celebTextEl = document.getElementById('goal-celeb-text');
   const scorerEl = document.getElementById('goal-scorer');
   if (celebTextEl) celebTextEl.textContent = celebObj.icon + ' ' + celebObj.name;
-  if (scorerEl) scorerEl.textContent = scorer ? ('Забил: ' + scorer.name) : '';
+  if (scorerEl) scorerEl.textContent = 'Забил: ' + scorerName;
 
   const afterGoalFlow = () => {
     activeGoalCelebration = null;
@@ -1402,6 +1727,8 @@ function drawAimArrow(p) {
 }
 
 function drawHumanPlayer(p, isGoalkeeper) {
+  const holdsBall = !isGoalkeeper && (ball.owner === p || p.hasBall);
+
   ctx.save();
   if (isGoalkeeper && p.diveTimer > 0) {
     ctx.translate(p.x, p.y);
@@ -1412,6 +1739,26 @@ function drawHumanPlayer(p, isGoalkeeper) {
   const footOffset = Math.sin(p.step) * 5;
   const kickShift = p.kickAnim > 0 ? dirY * 7 : 0;
 
+  // Видимый индикатор уворота робота (зигзаг-финты)
+  if (!isGoalkeeper && p.feintTimer > 0) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y + 4, p.r + 12, 0, Math.PI * 2);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([5, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Яркое кольцо удержания мяча вокруг владельца
+  if (holdsBall) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y + 6, p.r + 9, 0, Math.PI * 2);
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+
   ctx.beginPath();
   ctx.arc(p.x, p.y + 6, p.r + (p.dashTimer > 0 ? 6 : 3), 0, Math.PI * 2);
   ctx.fillStyle = p.dashTimer > 0
@@ -1421,7 +1768,7 @@ function drawHumanPlayer(p, isGoalkeeper) {
 
   if (p.isUser && isChargingKick && !isReplaying) {
     ctx.beginPath();
-    ctx.arc(p.x, p.y + 6, p.r + 8, -Math.PI / 2, -Math.PI / 2 + (kickCharge / 30) * Math.PI * 2);
+    ctx.arc(p.x, p.y + 6, p.r + 11, -Math.PI / 2, -Math.PI / 2 + (kickCharge / 30) * Math.PI * 2);
     ctx.strokeStyle = '#facc15';
     ctx.lineWidth = 4;
     ctx.stroke();
@@ -1519,6 +1866,14 @@ function drawField() {
   drawPitchLines();
   for (let gk of goalkeepers) drawHumanPlayer(gk, true);
   for (let p of players) drawHumanPlayer(p, false);
+
+  if (ball.owner) {
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, ball.r + 4, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.45)';
+    ctx.fill();
+  }
+
   ctx.beginPath();
   ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
   ctx.fillStyle = '#fff';
@@ -1534,10 +1889,46 @@ function drawField() {
     ctx.fillText(activeGoalCelebration.icon, activeGoalCelebration.x, activeGoalCelebration.y - 42);
   }
 }
+
+function buildMatchSummaryCardHTML() {
+  const list = Object.values(matchScorers).sort((a, b) => b.goals - a.goals);
+  let rowsHTML = '';
+  if (list.length === 0) {
+    rowsHTML = '<div style="font-size:12px; color:#94a3b8; text-align:center;">Голов в этом матче не было</div>';
+  } else {
+    rowsHTML = list.map(item => {
+      const badgeColor = item.team === 'blue' ? '#2563eb' : '#f97316';
+      const ballsIcons = '⚽'.repeat(Math.min(5, item.goals));
+      return '<div style="display:flex; justify-content:space-between; align-items:center; padding:5px 8px; background:rgba(255,255,255,0.08); border-radius:8px; margin-bottom:4px;">' +
+        '<span style="font-weight:800; font-size:12.5px; color:#fff; display:flex; align-items:center; gap:6px;">' +
+        '<span style="width:8px; height:8px; border-radius:50%; background:' + badgeColor + '; display:inline-block;"></span>' +
+        item.name +
+        '</span>' +
+        '<span style="font-weight:900; font-size:13px; color:#facc15;">' + ballsIcons + ' ' + item.goals + '</span>' +
+        '</div>';
+    }).join('');
+  }
+
+  return '<div style="background:linear-gradient(135deg, #09090b 0%, #1e1b4b 55%, #1d4ed8 100%); border:1.5px solid #60a5fa; border-radius:16px; padding:12px; margin:8px 0 12px; color:#fff; text-align:left;">' +
+    '<div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; font-weight:800; color:#93c5fd; margin-bottom:6px; letter-spacing:0.5px;">' +
+    '<span>📋 ПРОТОКОЛ МАТЧА</span>' +
+    '<span>GOALRUSH</span>' +
+    '</div>' +
+    '<div style="display:flex; justify-content:center; align-items:center; gap:14px; font-size:28px; font-weight:900; margin-bottom:8px;">' +
+    '<span style="color:#60a5fa;">' + scoreBlue + '</span>' +
+    '<span style="font-size:18px; color:#94a3b8;">:</span>' +
+    '<span style="color:#fb923c;">' + scoreOrange + '</span>' +
+    '</div>' +
+    '<div style="font-size:11.5px; font-weight:800; color:#cbd5e1; margin-bottom:5px;">Авторы голов:</div>' +
+    rowsHTML +
+    '</div>';
+}
+
 function finishMatch() {
   gameActive = false;
   clearInterval(timerInterval);
   const won = scoreBlue > scoreOrange;
+  const summaryCard = buildMatchSummaryCardHTML();
 
   if (!tournamentState.active) {
     const diff = currentMatchType === 'friends' ? 0 : (won ? 25 : -15);
@@ -1555,9 +1946,9 @@ function finishMatch() {
       coinNote = '<div style="color:#64748b; font-size:12px; margin-bottom:10px;">Монеты начисляются только за победы над реальными игроками.</div>';
     }
     showModal(
-      '<h2 style="margin:0 0 6px;">' + (won ? "🎉 ПОБЕДА!" : "😔 ПОРАЖЕНИЕ") + '</h2>' +
-      '<div style="font-size:32px; font-weight:900; margin:6px 0;">' + scoreBlue + ' : ' + scoreOrange + '</div>' +
-      '<div style="font-size:14px; font-weight:700; color:#475569; margin-bottom:10px;">Рейтинг: ' + (diff >= 0 ? '+' + diff : diff) + ' MMR</div>' +
+      '<h2 style="margin:0 0 4px;">' + (won ? "🎉 ПОБЕДА!" : "😔 ПОРАЖЕНИЕ") + '</h2>' +
+      summaryCard +
+      '<div style="font-size:14px; font-weight:700; color:#475569; margin-bottom:8px;">Рейтинг: ' + (diff >= 0 ? '+' + diff : diff) + ' MMR</div>' +
       coinNote +
       '<button class="btn btn-yellow" onclick="closeModal(); goHome();">В меню</button>'
     );
@@ -1572,8 +1963,8 @@ function finishMatch() {
   if (!won && !isSemiFinal && !isFinal && !tournamentState.isThirdPlaceMatch) {
     const stageName = tournamentState.rounds[tournamentState.currentRoundIdx];
     showModal(
-      '<h2 style="margin:0 0 6px;">Вылет на стадии ' + stageName + '</h2>' +
-      '<div style="font-size:32px; font-weight:900; margin:6px 0;">' + scoreBlue + ' : ' + scoreOrange + '</div>' +
+      '<h2 style="margin:0 0 4px;">Вылет на стадии ' + stageName + '</h2>' +
+      summaryCard +
       '<p style="font-size:13px; color:#64748b; margin-bottom:12px;">Из ' + tournamentState.registeredPlayers + ' участников до медалей доходят 4 лучших игрока.</p>' +
       '<button class="btn btn-white" onclick="closeModal(); goHome();">В меню</button>'
     );
@@ -1584,8 +1975,8 @@ function finishMatch() {
     tournamentState.currentRoundIdx++;
     const nextStage = tournamentState.rounds[tournamentState.currentRoundIdx];
     showModal(
-      '<h2 style="margin:0 0 6px;">✅ ПРОХОД ДАЛЬШЕ!</h2>' +
-      '<div style="font-size:32px; font-weight:900; margin:6px 0;">' + scoreBlue + ' : ' + scoreOrange + '</div>' +
+      '<h2 style="margin:0 0 4px;">✅ ПРОХОД ДАЛЬШЕ!</h2>' +
+      summaryCard +
       '<p style="font-size:13px; color:#475569; margin-bottom:12px;">Ты прошёл в следующую стадию сетки: <b>' + nextStage + '</b>!</p>' +
       '<button class="btn btn-yellow" onclick="closeModal(); startMatchmaking(tournamentState.type);">Играть ' + nextStage + '</button>'
     );
@@ -1596,16 +1987,16 @@ function finishMatch() {
     if (won) {
       tournamentState.currentRoundIdx++;
       showModal(
-        '<h2 style="margin:0 0 6px;">🔥 ВЫХОД В ФИНАЛ!</h2>' +
-        '<div style="font-size:32px; font-weight:900; margin:6px 0;">' + scoreBlue + ' : ' + scoreOrange + '</div>' +
+        '<h2 style="margin:0 0 4px;">🔥 ВЫХОД В ФИНАЛ!</h2>' +
+        summaryCard +
         '<p style="font-size:13px; color:#475569; margin-bottom:12px;">Впереди финал за 1-е место, стикер ' + meta.sticker + ' и <b>' + meta.coins[0] + ' 🪙</b>!</p>' +
         '<button class="btn btn-yellow" onclick="closeModal(); startMatchmaking(tournamentState.type);">Играть Финал</button>'
       );
     } else {
       tournamentState.isThirdPlaceMatch = true;
       showModal(
-        '<h2 style="margin:0 0 6px;">⚔️ МАТЧ ЗА 3-Е МЕСТО</h2>' +
-        '<div style="font-size:32px; font-weight:900; margin:6px 0;">' + scoreBlue + ' : ' + scoreOrange + '</div>' +
+        '<h2 style="margin:0 0 4px;">⚔️ МАТЧ ЗА 3-Е МЕСТО</h2>' +
+        summaryCard +
         '<p style="font-size:13px; color:#475569; margin-bottom:12px;">Поражение в полуфинале, но можно забрать бронзу 🥉 и <b>' + meta.coins[2] + ' 🪙</b>!</p>' +
         '<button class="btn btn-blue" onclick="closeModal(); startMatchmaking(tournamentState.type);">Играть за 3-е место</button>'
       );
@@ -1620,8 +2011,8 @@ function finishMatch() {
       playerData.coins = (playerData.coins || 0) + meta.coins[0];
       savePlayer();
       showModal(
-        '<h2 style="margin:0 0 6px;">🥇 1 МЕСТО В ТУРНИРЕ!</h2>' +
-        '<div style="font-size:32px; font-weight:900; margin:6px 0;">' + scoreBlue + ' : ' + scoreOrange + '</div>' +
+        '<h2 style="margin:0 0 4px;">🥇 1 МЕСТО В ТУРНИРЕ!</h2>' +
+        summaryCard +
         '<div style="background:#fef3c7; border:1px solid #f59e0b; border-radius:12px; padding:10px; margin-bottom:12px; font-weight:800; font-size:13px;">' +
         'Открыт стикер ' + meta.sticker + ' • +' + meta.coins[0] + ' 🪙 • +' + meta.mmr[0] + ' MMR' +
         '</div>' +
@@ -1633,8 +2024,8 @@ function finishMatch() {
       playerData.coins = (playerData.coins || 0) + meta.coins[1];
       savePlayer();
       showModal(
-        '<h2 style="margin:0 0 6px;">🥈 2 МЕСТО В ТУРНИРЕ!</h2>' +
-        '<div style="font-size:32px; font-weight:900; margin:6px 0;">' + scoreBlue + ' : ' + scoreOrange + '</div>' +
+        '<h2 style="margin:0 0 4px;">🥈 2 МЕСТО В ТУРНИРЕ!</h2>' +
+        summaryCard +
         '<p style="font-size:13px; font-weight:700; color:#475569; margin-bottom:12px;">Серебро в профиле • +' + meta.coins[1] + ' 🪙 • +' + meta.mmr[1] + ' MMR</p>' +
         '<button class="btn btn-yellow" onclick="closeModal(); goHome();">В меню</button>'
       );
@@ -1649,15 +2040,15 @@ function finishMatch() {
       playerData.coins = (playerData.coins || 0) + meta.coins[2];
       savePlayer();
       showModal(
-        '<h2 style="margin:0 0 6px;">🥉 3 МЕСТО В ТУРНИРЕ!</h2>' +
-        '<div style="font-size:32px; font-weight:900; margin:6px 0;">' + scoreBlue + ' : ' + scoreOrange + '</div>' +
+        '<h2 style="margin:0 0 4px;">🥉 3 МЕСТО В ТУРНИРЕ!</h2>' +
+        summaryCard +
         '<p style="font-size:13px; font-weight:700; color:#475569; margin-bottom:12px;">Бронза в профиле • +' + meta.coins[2] + ' 🪙 • +' + meta.mmr[2] + ' MMR</p>' +
         '<button class="btn btn-yellow" onclick="closeModal(); goHome();">В меню</button>'
       );
     } else {
       showModal(
-        '<h2 style="margin:0 0 6px;">4 МЕСТО В ТУРНИРЕ</h2>' +
-        '<div style="font-size:32px; font-weight:900; margin:6px 0;">' + scoreBlue + ' : ' + scoreOrange + '</div>' +
+        '<h2 style="margin:0 0 4px;">4 МЕСТО В ТУРНИРЕ</h2>' +
+        summaryCard +
         '<p style="font-size:13px; color:#64748b; margin-bottom:12px;">В этот раз без медали, попробуй снова!</p>' +
         '<button class="btn btn-white" onclick="closeModal(); goHome();">В меню</button>'
       );
