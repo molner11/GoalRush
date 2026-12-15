@@ -423,6 +423,23 @@ function inviteFriendToRoom(targetId) {
   openFriendsRoom();
   setTimeout(() => copyInviteLink(), 150);
 }
+function openShopModal() {
+  if (!playerData) return;
+  if (!playerData.ownedCelebs) playerData.ownedCelebs = ['default'];
+  let itemsHTML = CELEBRATIONS_LIST.map(c => {
+    const owned = playerData.ownedCelebs.includes(c.id);
+    const active = playerData.activeCeleb === c.id;
+    let btnHTML = '';
+    if (active) {
+      btnHTML = '<button class="btn-reg registered" disabled>✓ Выбрано</button>';
+    } else if (owned) {
+      btnHTML = '<button class="btn-reg" onclick="selectCelebration(\'' + c.id + '\')">Выбрать</button>';
+    } else {
+      btnHTML = '<button class="btn-enter-t" onclick="buyCelebration(\'' + c.id + '\')">Купить ' + c.price + ' 🪙</button>';
+    }
+    return '<div class="shop-item">' +
+      '<div>' +
+      '<div style="font-weight:800; font-size:14px;">' + c.icon + ' ' + c.name + '</div>' +
  '<div style="font-size:11px; color:#64748b;">' + (c.price === 0 ? 'Бесплатно' : 'Цена: ' + c.price + ' монет') + '</div>' +
       '</div>' +
       '<div>' + btnHTML + '</div>' +
