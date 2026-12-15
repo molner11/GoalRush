@@ -2,9 +2,9 @@ const MY_ID = 'gr_' + Math.random().toString(36).slice(2, 10);
 const TOPIC_PREFIX = 'goalrush_molner11_v1/';
 
 const TOURNAMENT_META = {
-  wc: { id: 'wc', priority: 3, title: "Чемпионат Мира", periodText: "Раз в 2 недели", sticker: "🌍", mmr:, coins: [900, 600, 300] },
-  ucl: { id: 'ucl', priority: 2, title: "Лига Чемпионов", periodText: "Раз в неделю", sticker: "👑", mmr:, coins: [800, 500, 200] },
-  daily25: { id: 'daily25', priority: 1, title: "Кубок по футболу", periodText: "Каждые 25ч", sticker: "🏆", mmr:, coins: [700, 400, 100] }
+  wc: { id: 'wc', priority: 3, title: "Чемпионат Мира", periodText: "Раз в 2 недели", sticker: "🌍", mmr: new Array(500, 300, 150), coins: new Array(900, 600, 300) },
+  ucl: { id: 'ucl', priority: 2, title: "Лига Чемпионов", periodText: "Раз в неделю", sticker: "👑", mmr: new Array(350, 200, 100), coins: new Array(800, 500, 200) },
+  daily25: { id: 'daily25', priority: 1, title: "Кубок по футболу", periodText: "Каждые 25ч", sticker: "🏆", mmr: new Array(200, 100, 50), coins: new Array(700, 400, 100) }
 };
 
 const CELEBRATIONS_LIST = [
