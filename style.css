@@ -79,10 +79,10 @@ body {
   animation: pulseEmblem 1.6s infinite ease-in-out;
 }
 .main-emblem {
-  width: 74px;
-  height: 74px;
-  border-radius: 20px;
-  margin: 2px auto 6px;
+  width: 68px;
+  height: 68px;
+  border-radius: 18px;
+  margin: 2px auto 4px;
 }
 .mini-emblem {
   width: 30px;
@@ -173,12 +173,13 @@ body {
 .header-emblem {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   cursor: pointer;
 }
 .header-brand {
   font-weight: 900;
   font-size: 14px;
+  letter-spacing: 0.5px;
   background: linear-gradient(90deg, #c084fc, #60a5fa);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -186,7 +187,7 @@ body {
 
 .online-pill, .coins-pill {
   background: rgba(255,255,255,0.12);
-  padding: 4px 9px;
+  padding: 4px 10px;
   border-radius: 20px;
   font-size: 12px;
   display: flex;
@@ -213,15 +214,6 @@ body {
   box-shadow: 0 0 8px #22c55e;
 }
 
-.top-bar-btn {
-  background: none;
-  border: none;
-  color: #fff;
-  font-size: 20px;
-  cursor: pointer;
-  padding: 4px;
-}
-
 .screen {
   display: none;
   flex: 1;
@@ -236,15 +228,26 @@ body {
   justify-content: space-between;
   align-items: center;
   background: rgba(255,255,255,0.94);
-  padding: 9px 12px;
+  padding: 8px 11px;
   border-radius: 16px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
   box-shadow: 0 2px 8px rgba(0,0,0,0.06);
   cursor: pointer;
   border: 1px solid #e2e8f0;
+  gap: 6px;
 }
 
-.player-info { display: flex; align-items: center; gap: 5px; font-weight: 800; color: var(--text-main); font-size: 13.5px; flex-wrap: wrap; }
+.player-info { display: flex; align-items: center; gap: 5px; font-weight: 800; color: var(--text-main); font-size: 13px; flex-wrap: wrap; }
+.id-chip {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-family: monospace;
+}
 .admin-badge {
   background: linear-gradient(135deg, #09090b 0%, #1d4ed8 100%);
   color: #60a5fa;
@@ -255,10 +258,92 @@ body {
   border-radius: 6px;
   letter-spacing: 0.5px;
 }
-.rank-badge { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 4px 9px; border-radius: 12px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+.rank-badge { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 4px 8px; border-radius: 12px; font-size: 11px; font-weight: 700; white-space: nowrap; }
 
-h1.title { text-align: center; font-size: 24px; font-weight: 900; color: var(--text-main); margin: 0 0 3px; }
-.subtitle { text-align: center; font-size: 11.5px; color: #334155; line-height: 1.3; margin: 0 0 9px; }
+h1.title { text-align: center; font-size: 22px; font-weight: 900; color: var(--text-main); margin: 0 0 2px; }
+.subtitle { text-align: center; font-size: 11.5px; color: #334155; line-height: 1.3; margin: 0 0 7px; }
+
+/* ПАНЕЛЬ ДРУЗЕЙ, ПОИСКА ПО ID И ПРОФИЛЯ */
+.online-friends-strip {
+  background: rgba(255,255,255,0.92);
+  border: 1px solid #cbd5e1;
+  border-radius: 14px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+.ofs-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--text-main);
+  margin-bottom: 6px;
+}
+.ofs-search-btn {
+  background: #2563eb;
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.ofs-profile-btn {
+  background: #f1f5f9;
+  color: #1e293b;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.ofs-list {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  align-items: center;
+  min-height: 28px;
+}
+.ofs-empty {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.friend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--text-main);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.friend-chip:active {
+  background: #eff6ff;
+}
+.f-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+.f-dot.on {
+  background: #22c55e;
+  box-shadow: 0 0 6px #22c55e;
+}
+.f-id {
+  font-size: 10px;
+  color: #64748b;
+  font-family: monospace;
+}
 
 .mode-selector { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 6px; }
 .mode-card { background: #fff; border: 2px solid #e2e8f0; border-radius: 14px; padding: 8px 6px; text-align: center; cursor: pointer; box-shadow: 0 2px 0 #cbd5e1; }
