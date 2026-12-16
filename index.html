@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>GoalRush — Футбол Онлайн</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=8">
 <script src="https://unpkg.com"></script>
 </head>
 <body>
@@ -22,6 +22,12 @@
       <div class="splash-bar" id="splash-bar"></div>
     </div>
     <div class="splash-status" id="splash-status">Загрузка стадиона...</div>
+  </div>
+
+  <!-- ГЛОБАЛЬНОЕ ОБЪЯВЛЕНИЕ ОТ АДМИНА -->
+  <div id="global-announce-banner" style="display:none;">
+    <span id="global-announce-text"></span>
+    <button onclick="document.getElementById('global-announce-banner').style.display='none'">✕</button>
   </div>
 
   <!-- ВЕРХНЯЯ ПАНЕЛЬ -->
@@ -53,6 +59,16 @@
         <span id="ui-admin-badge" class="admin-badge" style="display:none;">ADMIN</span>
       </div>
       <div class="rank-badge" id="ui-rank">Бронза (1000)</div>
+    </div>
+
+    <!-- КНОПКА МЕСТА В ОБЩЕМ РЕЙТИНГЕ + БЫСТРЫЕ РАЗДЕЛЫ -->
+    <div class="quick-nav-row">
+      <button class="qnav-btn qnav-rank" id="ui-my-place-btn" onclick="openLeaderboardModal()">
+        🏅 Место: <b id="ui-my-place">#1</b>
+      </button>
+      <button class="qnav-btn" onclick="openChatsModal()">💬 Чаты</button>
+      <button class="qnav-btn" onclick="openQuestsModal()">📜 Задания <span id="ui-quests-dot" class="q-dot" style="display:none;">!</span></button>
+      <button class="qnav-btn qnav-admin" id="ui-admin-btn" style="display:none;" onclick="openAdminPanelModal()">🛡️ Админ</button>
     </div>
 
     <div class="emblem-core main-emblem">
@@ -95,7 +111,7 @@
     <button class="btn btn-yellow" onclick="startMatchmaking('ranked')">Играть</button>
     <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px;">
       <button class="btn btn-white" onclick="openFriendsRoom()">🤝 Комната друзей</button>
-      <button class="btn btn-blue" onclick="openShopModal()">🎉 Празднования</button>
+      <button class="btn btn-blue" onclick="openShopModal()">🛍️ Магазин и форма</button>
     </div>
 
     <div class="tournaments-box">
@@ -159,7 +175,6 @@
       </div>
     </div>
 
-    <!-- ВСПЛЫВАЮЩАЯ ПЛАШКА СОБЫТИЙ (СЕЙВ / ШТАНГА / МИМО / РАЗВОД) -->
     <div id="event-callout"></div>
 
     <div id="countdown-overlay">3</div>
@@ -188,6 +203,6 @@
     <div class="modal-card" id="modal-content"></div>
   </div>
 </div>
-<script src="script.js?v=5"></script>
+<script src="script.js?v=8"></script>
 </body>
 </html>
