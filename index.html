@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>GoalRush — Футбол Онлайн</title>
-<link rel="stylesheet" href="style.css?v=4">
-<script src="https://unpkg.com" defer></script>
+<link rel="stylesheet" href="style.css?v=5">
+<script src="https://unpkg.com"></script>
 </head>
 <body>
 <div id="app">
@@ -158,6 +158,10 @@
         <button class="hud-btn" id="btn-sound" onclick="toggleSound()">🔊</button>
       </div>
     </div>
+
+    <!-- ВСПЛЫВАЮЩАЯ ПЛАШКА СОБЫТИЙ (СЕЙВ / ШТАНГА / МИМО / РАЗВОД) -->
+    <div id="event-callout"></div>
+
     <div id="countdown-overlay">3</div>
     <div id="goal-banner">
       <div class="goal-text" id="goal-title-text">⚽ ГОЛ!</div>
@@ -184,6 +188,6 @@
     <div class="modal-card" id="modal-content"></div>
   </div>
 </div>
-<script src="script.js?v=4"></script>
+<script src="script.js?v=5"></script>
 </body>
 </html>
