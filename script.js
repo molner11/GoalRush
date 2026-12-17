@@ -1039,6 +1039,31 @@ function createCustomChatRoom() {
   document.querySelectorAll('.grp-friend-cb:checked').forEach(cb => {
     if (!members.includes(cb.value)) members.push(cb.value);
   });
+   const extraRaw = (document.getElementById('extra-chat-ids')?.value || '').split(',');
+  extraRaw.forEach(part => {
+    const clean = part.trim().replace(/\D/g, '');
+    if (clean) {
+      const fid = formatSevenDigitId(parseInt(clean, 10));
+      if (!members.includes(fid)) members.push(fid);
+    }
+  });
+  if (members.length < 2) {
+    alert("Выбери хотя бы одного друга или введи его ID!");
+    return;
+  }
+  const roomObj = {
+    id: 'grp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+    title: title,
+    members: members
+  };
+  customChatRooms.push(roomObj);
+  chatMessagesMap[roomObj.id] = new Array();
+  saveChatsStorage();
+  if (typeof mqttClient !== 'undefined' && mqttClient && mqttClient.connected) {
+    mqttClient.publish(TOPIC_PREFIX + 'chat/room_sync', JSON.stringify(roomObj), { retain: true });
+  }
+  openChatsModal(roomObj.id);
+}
   function openAdminPanelModal() {
   if (!playerData || !playerData.isAdmin) return;
   showModal(
@@ -3078,28 +3103,6 @@ function drawField() {
   }
 }
 
-function buildMatchSummaryCardHTML() {
-  const list = Object.values(matchScorers).sort((a, b) => b.goals - a.goals);
-  let rowsHTML = '';
-  if (list.length === 0) {
-    rowsHTML = '<div style="font-size:12px; color:#94a3b8; text-align:center;">Голов в этом матче не было</div>';
-  } else {
-    rowsHTML = list.map(item => {
-      const badgeColor = item.team === 'blue' ? '#2563eb' : '#f97316';
-      const ballsIcons = '⚽'.repeat(Math.min(5, item.goals));
-      return '<div style="display:flex; justify-content:space-between; align-items:center; padding:5px 8px; background:rgba(255,255,255,0.08); border-radius:8px; margin-bottom:4px;">' +
-        '<span style="font-weight:800; font-size:12.5px; color:#fff; display:flex; align-items:center; gap:6px;">' +
-        '<span style="width:8px; height:8px; border-radius:50%; background:' + badgeColor + '; display:inline-block;"></span>' +
-        item.name +
-        '</span>' +
-        '<span style="font-weight:900; font-size:13px; color:#facc15;">' + ballsIcons + ' ' + item.goals + '</span>' +
-        '</div>';
-    }).join('');
-  }
-
-  return '<div style="background:linear-gradient(135deg, #09090b 0%, #1e1b4b 55%, #1d4ed8 100%); border:1.5px solid #60a5fa; border-radius:16px; padding:12px; margin:8px 0 12px; color:#fff; text-align:left;">' +
-    '<div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; font-weight:800; color:#93c5fd; margin-bottom:6px;">' +
-    '<span>📋 ПРОТОКОЛ МАТЧА</span><span>GOALRUSH</span></div>' +
 function buildMatchSummaryCardHTML() {
   const list = Object.values(matchScorers).sort((a, b) => b.goals - a.goals);
   let rowsHTML = '';
